@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CorrelateWell · Every Run, Every Blood Sugar</title>
+    <meta name="description" content="Every run I've logged, overlaid with my blood sugar — on one giant map." />
+    <link rel="icon" type="image/png" href="favicon-32.png" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  </head>
+  <body>
+    <div id="map"></div>
+
+    <header class="brand">
+      <img class="brand-mark" src="logo.png" alt="CorrelateWell" />
+      <span class="brand-name">CorrelateWell</span>
+    </header>
+
+    <section class="panel" id="stats-panel">
+      <h1>Every run.<br /><em>Every blood sugar.</em></h1>
+      <div class="stats" id="stats"><p class="muted">Loading…</p></div>
+    </section>
+
+    <div class="controls">
+      <button class="toggle" data-mode="routes">Routes</button>
+      <button class="toggle" data-mode="heatmap">Heatmap</button>
+      <button class="toggle active" data-mode="effect">Glucose effect</button>
+    </div>
+
+    <div class="subcontrol" id="effect-metric" hidden>
+      <button class="pill" data-metric="trend">Trend</button>
+      <button class="pill active" data-metric="level">Avg level</button>
+    </div>
+
+    <aside class="spots-panel" id="spots-panel" hidden></aside>
+
+    <section class="legend" id="legend"></section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

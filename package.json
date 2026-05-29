@@ -1,0 +1,27 @@
+{
+  "name": "mapsite",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Every run overlaid with blood sugars on one giant map (CorrelateWell)",
+  "scripts": {
+    "build:data": "tsx scripts/build.ts",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "maplibre-gl": "^4.7.1"
+  },
+  "devDependencies": {
+    "@types/geojson": "^7946.0.15",
+    "@types/node": "^22.10.2",
+    "csv-parse": "^5.6.0",
+    "dotenv": "^16.4.7",
+    "fast-xml-parser": "^4.5.1",
+    "fit-file-parser": "^1.20.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

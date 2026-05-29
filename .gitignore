@@ -1,0 +1,17 @@
+node_modules
+dist
+.env
+.DS_Store
+*.log
+
+# Generated data — regenerate with `npm run build:data`. Never commit personal
+# health/location data; the public repo ships none.
+public/data/
+
+# Your own input files
+data-in/
+apple_health_export/
+
+# Private source adapters + local config (keep your data sources out of the public repo)
+mapsite.config.local.ts
+scripts/sources/correlatewell.ts
