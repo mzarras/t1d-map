@@ -1,8 +1,11 @@
-# Glucose Run Map
+# T1D Map
 
 Put **every run you've ever logged on one map, colored by your blood sugar** — then
 ask where your glucose actually behaves. A static, single-page map (Vite +
-[MapLibre GL JS](https://maplibre.org), no API keys) for people with diabetes who run.
+[MapLibre GL JS](https://maplibre.org), no API keys) for people with type 1 diabetes
+who run.
+
+Live at **[t1dmap.com](https://t1dmap.com)**.
 
 Three views:
 
