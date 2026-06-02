@@ -12,6 +12,6 @@ public/data/
 data-in/
 apple_health_export/
 
-# Private source adapters + local config (keep your data sources out of the public repo)
+# Private source adapters + local config (keep your own data sources out of the repo)
 mapsite.config.local.ts
-scripts/sources/correlatewell.ts
+scripts/sources/private/

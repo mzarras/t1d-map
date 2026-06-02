@@ -1,9 +1,9 @@
 {
-  "name": "mapsite",
+  "name": "t1dmap",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Every run overlaid with blood sugars on one giant map (CorrelateWell)",
+  "description": "Every run overlaid with blood sugar on one map — for people with type 1 diabetes who run.",
   "scripts": {
     "build:data": "tsx scripts/build.ts",
     "dev": "vite",
