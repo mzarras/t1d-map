@@ -12,7 +12,7 @@
 
 import 'dotenv/config';
 import { writeFile, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import {
@@ -29,7 +29,11 @@ import type { MapsiteConfig, Run, GlucoseReading, RunSource, GlucoseSource } fro
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
-const OUT_DIR = resolve(ROOT, 'public/data');
+const DEFAULT_OUT_DIR = resolve(ROOT, 'public/data');
+// Where step 8 writes. Module-level (rather than threaded through every writer)
+// so writeFeatures() can see it; buildData() sets it once per invocation, which
+// is what lets the daily-refresh Lambda bake into its own scratch directory.
+let OUT_DIR = DEFAULT_OUT_DIR;
 const HEATMAP_SAMPLE_STRIDE = 3;
 const WINDOW_MS = 2 * 60 * 60 * 1000; // glucose ±2h around each run
 
@@ -199,9 +203,17 @@ function sampleWeights(samples: InterpolatedSample[]): number[] {
 
 // ---------------------------------------------------------------------------
 
-async function main() {
+export interface BuildOptions {
+  /** Sources to build from. Omit to load mapsite.config[.local].ts from the repo root. */
+  config?: MapsiteConfig;
+  /** Directory the baked files land in. Defaults to public/data/. */
+  outDir?: string;
+}
+
+export async function buildData(options: BuildOptions = {}) {
   console.log('▸ mapsite build');
-  const config = await loadConfig();
+  OUT_DIR = options.outDir ?? DEFAULT_OUT_DIR;
+  const config = options.config ?? (await loadConfig());
 
   // 1. Load runs from every run source, then normalize: samples sorted by time,
   //    runs sorted by start. Nothing downstream re-sorts.
@@ -452,9 +464,30 @@ async function main() {
   console.log(`  ✓ ${best.length} best + ${watch.length} watch spots (${geocoded} named)`);
   console.log(`  ✓ ${stats.totalMiles} mi · avg ${avgGlucose} mg/dL · ${timeInRange}% in range`);
   console.log(`  ✓ wrote ${OUT_DIR}/`);
+  return stats;
 }
 
-main().catch((err) => {
-  console.error('\n✗ Build failed:', err.message);
-  process.exit(1);
-});
+// CLI entry (`npm run build:data`). Guarded so that importing this module —
+// which is what the daily-refresh Lambda in infra/lambda does, to call
+// buildData() with its own config and output directory — doesn't kick off a
+// second build as a side effect.
+function entryUrl(): string {
+  // realpath so a symlinked bin (npm/npx) still compares equal; it throws if
+  // argv[1] isn't a real path, which is a "not the CLI" answer, not an error.
+  try {
+    return process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : '';
+  } catch {
+    return '';
+  }
+}
+
+// The second test matters: a bundler rewrites this module's import.meta.url to
+// the bundle's own, so running any bundle that merely *contains* this file
+// would otherwise satisfy the first test and kick off a stray build.
+const entry = entryUrl();
+if (import.meta.url === entry && /\/build\.tsx?$/.test(entry)) {
+  buildData().catch((err) => {
+    console.error('\n✗ Build failed:', err.message);
+    process.exit(1);
+  });
+}

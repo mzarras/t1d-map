@@ -39,3 +39,37 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+# ---------------------------------------------------------------------------
+# Daily refresh
+# ---------------------------------------------------------------------------
+
+variable "refresh_schedule" {
+  description = "EventBridge Scheduler expression for the daily data refresh. Interpreted in var.refresh_timezone."
+  type        = string
+  default     = "cron(0 10 * * ? *)"
+}
+
+variable "refresh_timezone" {
+  description = "Time zone var.refresh_schedule is read in. UTC keeps the run at a fixed instant year-round; an IANA zone would instead keep it at a fixed local hour."
+  type        = string
+  default     = "UTC"
+}
+
+variable "refresh_enabled" {
+  description = "Master switch for the daily schedule. Set false to stop automatic refreshes without destroying anything — manual `aws lambda invoke` still works."
+  type        = bool
+  default     = true
+}
+
+variable "coros_start_day" {
+  description = "Earliest day (YYYYMMDD) the refresh Lambda asks COROS for activities. The site is 2026-onward by decision, not by limitation."
+  type        = string
+  default     = "20260101"
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention for the refresh Lambda. These logs are the only monitoring this system has."
+  type        = number
+  default     = 30
+}

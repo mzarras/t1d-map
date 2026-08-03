@@ -1,0 +1,17 @@
+{
+  "name": "t1dmap-refresh-lambda",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Daily Lambda that pulls new COROS + Nightscout data, rebuilds the map data, and publishes it to t1dmap.com",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-cloudfront": "^3.1101.0",
+    "@aws-sdk/client-s3": "^3.1101.0",
+    "@aws-sdk/client-secrets-manager": "^3.1101.0",
+    "esbuild": "^0.25.0"
+  }
+}

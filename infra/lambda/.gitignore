@@ -1,0 +1,3 @@
+# esbuild output — rebuilt by `npm run build` and zipped by Terraform.
+dist/
+node_modules/
