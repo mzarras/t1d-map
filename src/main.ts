@@ -424,6 +424,18 @@ function wireToggle() {
   };
   setOpen(window.innerWidth >= 700);
   toggle.addEventListener('click', () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
+
+  // Same deal for the headline/stats panel — on phones it covers half the map.
+  const statsPanel = document.getElementById('stats-panel') as HTMLElement;
+  const statsToggle = document.getElementById('stats-panel-toggle') as HTMLButtonElement;
+  const setStatsOpen = (open: boolean) => {
+    statsPanel.classList.toggle('collapsed', !open);
+    statsToggle.setAttribute('aria-expanded', String(open));
+    statsToggle.textContent = open ? '−' : '+';
+    statsToggle.setAttribute('aria-label', open ? 'Collapse stats' : 'Expand stats');
+  };
+  setStatsOpen(window.innerWidth >= 700);
+  statsToggle.addEventListener('click', () => setStatsOpen(statsToggle.getAttribute('aria-expanded') !== 'true'));
 }
 
 wireToggle();

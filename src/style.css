@@ -70,6 +70,48 @@ body {
   border-radius: 16px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
 }
+.panel-toggle {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 17px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.panel-toggle:hover {
+  color: var(--text);
+}
+.panel.collapsed {
+  width: auto;
+  padding: 9px 44px 9px 14px;
+}
+.panel.collapsed .panel-toggle {
+  top: 6px;
+  right: 8px;
+}
+.panel.collapsed h1 {
+  margin: 0;
+  font-size: 16px;
+}
+.panel.collapsed h1 br {
+  display: none;
+}
+.panel.collapsed h1 em {
+  margin-left: 0.35em;
+}
+.panel.collapsed .stats {
+  display: none;
+}
+
 .panel h1 {
   margin: 0 0 16px;
   font-family: var(--serif);
