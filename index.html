@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>T1D Map · Every run, every blood sugar</title>
     <meta name="description" content="Every run, overlaid with blood sugar — on one map. For people with type 1 diabetes who run." />
+    <link rel="canonical" href="https://t1dmap.com/" />
+    <meta name="theme-color" content="#0b1118" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://t1dmap.com/" />
+    <meta property="og:site_name" content="T1D Map" />
+    <meta property="og:title" content="T1D Map · Every run, every blood sugar" />
+    <meta property="og:description" content="Every run, overlaid with blood sugar — on one map. For people with type 1 diabetes who run." />
+    <meta property="og:image" content="https://t1dmap.com/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="T1D Map · Every run, every blood sugar" />
+    <meta name="twitter:description" content="Every run, overlaid with blood sugar — on one map. For people with type 1 diabetes who run." />
+    <meta name="twitter:image" content="https://t1dmap.com/og-image.png" />
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
@@ -14,7 +26,6 @@
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   </head>
   <body>
     <div id="map"></div>
@@ -24,25 +35,38 @@
       <span class="brand-name">T1D&nbsp;Map</span>
     </header>
 
+    <div class="banner" id="banner" role="status" hidden></div>
+
     <section class="panel" id="stats-panel">
       <h1>Every run.<br /><em>Every blood sugar.</em></h1>
       <div class="stats" id="stats"><p class="muted">Loading…</p></div>
     </section>
 
-    <div class="controls">
-      <button class="toggle" data-mode="routes">Routes</button>
-      <button class="toggle" data-mode="heatmap">Heatmap</button>
-      <button class="toggle active" data-mode="effect">Glucose effect</button>
+    <!-- On desktop these are positioned individually; on narrow screens the dock
+         collapses them into a single bottom stack. -->
+    <div class="dock">
+      <aside class="spots-panel" id="spots-panel" hidden>
+        <h2 class="spots-head">
+          <button class="spots-toggle" id="spots-toggle" aria-expanded="true" aria-controls="spots-body">
+            Notable spots<span class="spots-chevron" aria-hidden="true"></span>
+          </button>
+        </h2>
+        <div class="spots-body" id="spots-body"><p class="muted">Loading…</p></div>
+      </aside>
+
+      <section class="legend" id="legend" hidden></section>
+
+      <div class="subcontrol" id="effect-metric" role="group" aria-label="Glucose effect metric" hidden>
+        <button class="pill" data-metric="trend" aria-pressed="false">Trend</button>
+        <button class="pill active" data-metric="level" aria-pressed="true">Avg level</button>
+      </div>
+
+      <div class="controls" role="group" aria-label="Map view">
+        <button class="toggle" data-mode="routes" aria-pressed="false">Routes</button>
+        <button class="toggle" data-mode="heatmap" aria-pressed="false">Heatmap</button>
+        <button class="toggle active" data-mode="effect" aria-pressed="true">Glucose effect</button>
+      </div>
     </div>
-
-    <div class="subcontrol" id="effect-metric" hidden>
-      <button class="pill" data-metric="trend">Trend</button>
-      <button class="pill active" data-metric="level">Avg level</button>
-    </div>
-
-    <aside class="spots-panel" id="spots-panel" hidden></aside>
-
-    <section class="legend" id="legend"></section>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

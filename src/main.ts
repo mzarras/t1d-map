@@ -1,4 +1,5 @@
 import maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { MAP_ZONE_COLORS, MAP_LEGEND_ITEMS } from '../scripts/lib/mapColors';
 
@@ -13,7 +14,6 @@ interface Stats {
   totalMiles: number;
   avgGlucose: number;
   timeInRange: number;
-  glucosePoints: number;
   dateRange: { start: string; end: string } | null;
 }
 
@@ -21,6 +21,11 @@ interface Spot {
   lat: number; lng: number;
   tir: number; level: number; effect: number; passes: number; mileIn: number;
   name?: string | null;
+}
+
+interface SpotsData {
+  best?: Spot[];
+  watch?: Spot[];
 }
 
 const map = new maplibregl.Map({
@@ -40,6 +45,27 @@ new ResizeObserver(() => map.resize()).observe(document.getElementById('map')!);
 
 // Handy for console debugging in dev (e.g. window.__map.jumpTo(...)).
 if (import.meta.env.DEV) (window as unknown as { __map: maplibregl.Map }).__map = map;
+
+// Anything that would otherwise leave the page silently blank gets said out loud.
+let bannerShown = false;
+function showBanner(msg: string) {
+  const el = document.getElementById('banner') as HTMLElement;
+  el.textContent = msg;
+  el.hidden = false;
+  bannerShown = true;
+}
+
+map.on('error', (e) => {
+  console.error(e.error ?? e);
+  if (!map.isStyleLoaded() && !bannerShown) {
+    showBanner("Couldn't load the basemap. Check your connection and reload.");
+  }
+});
+
+// The CDN can also just hang, which never fires an 'error' event.
+const styleWatchdog = window.setTimeout(() => {
+  if (!map.isStyleLoaded()) showBanner('The basemap is taking a while to load. Check your connection.');
+}, 12000);
 
 // Build a data-driven color expression from the shared zone palette.
 const zoneColorExpression: maplibregl.ExpressionSpecification = [
@@ -121,8 +147,8 @@ let effectMetric: 'trend' | 'level' = 'trend';
 
 const VIEW_CAPTIONS: Record<string, string> = {
   routes: 'Each line is a run, colored by my blood sugar at that spot.',
-  heatmap: 'Brighter roads are the ones I run most often.',
-  effect: 'Where my sugar tends to fall (blue) or rise (red). Hover a road for details.',
+  heatmap: 'Brighter roads are the ones I run most — counting only stretches my CGM was reading.',
+  effect: 'Where my sugar tends to fall (blue) or rise (red). Tap or hover a road for details.',
 };
 
 async function loadJSON<T>(path: string): Promise<T | null> {
@@ -136,24 +162,18 @@ async function loadJSON<T>(path: string): Promise<T | null> {
 }
 
 function eachCoord(fc: GeoJSON.FeatureCollection, cb: (lng: number, lat: number) => void) {
-  for (const f of fc.features) {
-    const g = f.geometry;
+  for (const f of fc.features ?? []) {
+    const g = f?.geometry;
+    if (!g) continue;
     const coords =
       g.type === 'LineString' ? g.coordinates : g.type === 'Point' ? [g.coordinates] : [];
     for (const c of coords as number[][]) cb(c[0], c[1]);
   }
 }
 
-function bboxOf(fc: GeoJSON.FeatureCollection): maplibregl.LngLatBoundsLike | null {
-  const b = new maplibregl.LngLatBounds();
-  let any = false;
-  eachCoord(fc, (lng, lat) => { b.extend([lng, lat]); any = true; });
-  return any ? b : null;
-}
-
 // The data can span several cities (Atlanta, NJ, Berlin…), so fitting *all* runs
 // zooms out to an ocean. Instead frame the densest ~33km cluster — the main hub.
-function densestBounds(fc: GeoJSON.FeatureCollection): maplibregl.LngLatBoundsLike | null {
+function densestBounds(fc: GeoJSON.FeatureCollection): maplibregl.LngLatBounds | null {
   const BUCKET = 0.3;
   const counts = new Map<string, number>();
   eachCoord(fc, (lng, lat) => {
@@ -176,17 +196,87 @@ function densestBounds(fc: GeoJSON.FeatureCollection): maplibregl.LngLatBoundsLi
   return any ? b : null;
 }
 
+// Room for the overlay panels on desktop; a slim symmetric inset on phones,
+// where the panels dock to the bottom. MapLibre silently ignores a fitBounds
+// whose padding exceeds the canvas, so every side is capped well under it.
+function fitPadding(): maplibregl.PaddingOptions {
+  const el = map.getContainer();
+  const w = el.clientWidth || window.innerWidth;
+  const h = el.clientHeight || window.innerHeight;
+  const wide = w >= 700;
+  const cap = (v: number, total: number) => Math.max(8, Math.min(v, Math.floor(total * 0.3)));
+  return {
+    top: cap(wide ? 90 : 24, h),
+    bottom: cap(wide ? 90 : 170, h),
+    left: cap(wide ? 330 : 24, w),
+    right: cap(wide ? 330 : 24, w),
+  };
+}
+
+// Kept so a rotation / window resize can re-frame — but only until the visitor
+// has moved the map themselves.
+let framing: maplibregl.LngLatBounds | null = null;
+let userMoved = false;
+map.on('dragstart', () => { userMoved = true; });
+map.on('zoomstart', (e) => { if (e.originalEvent) userMoved = true; });
+
+let refitTimer = 0;
+window.addEventListener('resize', () => {
+  window.clearTimeout(refitTimer);
+  refitTimer = window.setTimeout(() => {
+    if (framing && !userMoved) map.fitBounds(framing, { padding: fitPadding(), duration: 0 });
+  }, 200);
+});
+
 map.on('load', async () => {
-  const runs = await loadJSON<GeoJSON.FeatureCollection>('data/runs.geojson');
-  const glucose = await loadJSON<GeoJSON.FeatureCollection>('data/glucose-points.geojson');
-  const effect = await loadJSON<GeoJSON.FeatureCollection>('data/effect.geojson');
-  const spots = await loadJSON<{ best: Spot[]; watch: Spot[] }>('data/spots.json');
-  const stats = await loadJSON<Stats>('data/stats.json');
+  window.clearTimeout(styleWatchdog);
 
-  renderLegend('routes');
-  renderStats(stats);
-  renderSpots(spots);
+  const [runs, glucose, effect, spots, stats] = await Promise.all([
+    loadJSON<GeoJSON.FeatureCollection>('data/runs.geojson'),
+    loadJSON<GeoJSON.FeatureCollection>('data/glucose-points.geojson'),
+    loadJSON<GeoJSON.FeatureCollection>('data/effect.geojson'),
+    loadJSON<SpotsData>('data/spots.json'),
+    loadJSON<Partial<Stats>>('data/stats.json'),
+  ]);
 
+  try {
+    renderStats(stats);
+  } catch (err) {
+    console.error(err);
+  }
+  try {
+    renderSpots(spots);
+  } catch (err) {
+    console.error(err);
+  }
+
+  try {
+    addLayers(runs, glucose, effect);
+  } catch (err) {
+    console.error(err);
+    showBanner('Something went wrong drawing the map. Try reloading.');
+    return;
+  }
+
+  layersReady = true;
+  setEffectMetric(effectMetric);
+  setView(currentView);
+  wireEffectInspector();
+
+  // Ensure the canvas is sized to its container before we fit bounds, so the
+  // initial framing is computed against the correct dimensions.
+  map.resize();
+
+  // Fit to the densest cluster (main running hub), leaving room for the panels.
+  framing = (effect && densestBounds(effect)) || (runs && densestBounds(runs));
+  if (framing) map.fitBounds(framing, { padding: fitPadding(), duration: 0 });
+});
+
+function addLayers(
+  runs: GeoJSON.FeatureCollection | null,
+  glucose: GeoJSON.FeatureCollection | null,
+  effect: GeoJSON.FeatureCollection | null,
+) {
   const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 
   // --- Routes (two stacked lines: wide glow underlay + crisp core) ---
@@ -264,33 +354,27 @@ map.on('load', async () => {
       'line-opacity': ['case', ['<', ['get', 'passes'], MIN_PASSES], 0.18, 0.95],
     },
   });
-
-  // Ensure the canvas is sized to its container before we fit bounds, so the
-  // initial framing is computed against the correct dimensions.
-  map.resize();
-
-  // Fit to the densest cluster (main running hub), leaving room for both panels.
-  const bounds = (effect && densestBounds(effect)) || (runs && densestBounds(runs)) || (runs && bboxOf(runs));
-  if (bounds) map.fitBounds(bounds, { padding: { top: 90, bottom: 90, left: 330, right: 330 }, duration: 0 });
-
-  wireToggle();
-  wireEffectHover();
-
-  // Open on the glucose-effect view, colored by average level — the most
-  // insight-dense default (matches the active toggle/pill set in index.html).
-  setEffectMetric('level');
-  setView('effect');
-});
+}
 
 type View = 'routes' | 'heatmap' | 'effect';
 
+// The controls are live from first paint; until the layers exist they only move
+// the UI state, which is re-applied to the layers once the data lands.
+let layersReady = false;
+let currentView: View = 'effect';
+let dismissPopup = () => {};
+
 function setView(mode: View) {
-  const vis = (on: boolean) => (on ? 'visible' : 'none');
-  map.setLayoutProperty('runs-glow', 'visibility', vis(mode === 'routes'));
-  map.setLayoutProperty('runs-core', 'visibility', vis(mode === 'routes'));
-  map.setLayoutProperty('glucose-heat', 'visibility', vis(mode === 'heatmap'));
-  map.setLayoutProperty('effect-glow', 'visibility', vis(mode === 'effect'));
-  map.setLayoutProperty('effect-core', 'visibility', vis(mode === 'effect'));
+  currentView = mode;
+  if (layersReady) {
+    const vis = (on: boolean) => (on ? 'visible' : 'none');
+    map.setLayoutProperty('runs-glow', 'visibility', vis(mode === 'routes'));
+    map.setLayoutProperty('runs-core', 'visibility', vis(mode === 'routes'));
+    map.setLayoutProperty('glucose-heat', 'visibility', vis(mode === 'heatmap'));
+    map.setLayoutProperty('effect-glow', 'visibility', vis(mode === 'effect'));
+    map.setLayoutProperty('effect-core', 'visibility', vis(mode === 'effect'));
+  }
+  if (mode !== 'effect') dismissPopup();
   // The metric sub-control and notable-spots panel only belong to the effect view.
   (document.getElementById('effect-metric') as HTMLElement).hidden = mode !== 'effect';
   (document.getElementById('spots-panel') as HTMLElement).hidden = mode !== 'effect';
@@ -299,18 +383,25 @@ function setView(mode: View) {
 
 function setEffectMetric(metric: 'trend' | 'level') {
   effectMetric = metric;
-  const color = metric === 'level' ? levelColorExpression : effectColorExpression;
-  map.setPaintProperty('effect-glow', 'line-color', color);
-  map.setPaintProperty('effect-core', 'line-color', color);
+  if (layersReady) {
+    const color = metric === 'level' ? levelColorExpression : effectColorExpression;
+    map.setPaintProperty('effect-glow', 'line-color', color);
+    map.setPaintProperty('effect-core', 'line-color', color);
+  }
   renderLegend('effect');
 }
 
 function wireToggle() {
+  const press = (list: NodeListOf<HTMLButtonElement>, active: HTMLButtonElement) =>
+    list.forEach((b) => {
+      b.classList.toggle('active', b === active);
+      b.setAttribute('aria-pressed', String(b === active));
+    });
+
   const buttons = document.querySelectorAll<HTMLButtonElement>('.toggle');
   buttons.forEach((btn) => {
     btn.addEventListener('click', () => {
-      buttons.forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
+      press(buttons, btn);
       setView(btn.dataset.mode as View);
     });
   });
@@ -318,21 +409,35 @@ function wireToggle() {
   const pills = document.querySelectorAll<HTMLButtonElement>('#effect-metric .pill');
   pills.forEach((pill) => {
     pill.addEventListener('click', () => {
-      pills.forEach((p) => p.classList.remove('active'));
-      pill.classList.add('active');
+      press(pills, pill);
       setEffectMetric(pill.dataset.metric as 'trend' | 'level');
     });
   });
+
+  // Notable spots collapses to its header — expanded on desktop, out of the way
+  // on phones where the panel would otherwise swallow the screen.
+  const panel = document.getElementById('spots-panel') as HTMLElement;
+  const toggle = document.getElementById('spots-toggle') as HTMLButtonElement;
+  const setOpen = (open: boolean) => {
+    panel.classList.toggle('collapsed', !open);
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+  setOpen(window.innerWidth >= 700);
+  toggle.addEventListener('click', () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
 }
 
-function wireEffectHover() {
+wireToggle();
+setView(currentView);
+
+function wireEffectInspector() {
   const popup = new maplibregl.Popup({
     closeButton: false,
     closeOnClick: false,
     className: 'spot-popup',
-    offset: 12,
+    offset: 14,
     maxWidth: '260px',
   });
+  dismissPopup = () => popup.remove();
 
   const fmtTrend = (effect: number | null) => {
     if (effect == null) return 'no trend data';
@@ -341,16 +446,13 @@ function wireEffectHover() {
     return effect > 0 ? `↑ rising ${v} mg/dL/min` : `↓ falling ${v} mg/dL/min`;
   };
 
-  map.on('mousemove', 'effect-core', (e) => {
-    const f = e.features?.[0];
-    if (!f) return;
-    map.getCanvas().style.cursor = 'crosshair';
-    const p = f.properties as {
+  const show = (lngLat: maplibregl.LngLatLike, props: Record<string, unknown> | null) => {
+    const p = (props ?? {}) as {
       effect: number | null; level: number | null; tir: number | null; passes: number; mileIn: number;
     };
     const low = p.passes < MIN_PASSES;
     popup
-      .setLngLat(e.lngLat)
+      .setLngLat(lngLat)
       .setHTML(
         `<div class="spot">
           <div class="spot-glucose">${p.level ?? '—'}<span>mg/dL avg</span></div>
@@ -361,29 +463,49 @@ function wireEffectHover() {
         </div>`,
       )
       .addTo(map);
-  });
+  };
 
-  map.on('mouseleave', 'effect-core', () => {
-    map.getCanvas().style.cursor = '';
-    popup.remove();
+  // Don't fight the grab cursor while the visitor is panning.
+  let dragging = false;
+  map.on('dragstart', () => { dragging = true; map.getCanvas().style.cursor = ''; });
+  map.on('dragend', () => { dragging = false; });
+
+  if (window.matchMedia('(hover: hover)').matches) {
+    map.on('mousemove', 'effect-core', (e) => {
+      if (dragging || !e.features?.[0]) return;
+      map.getCanvas().style.cursor = 'crosshair';
+      show(e.lngLat, e.features[0].properties);
+    });
+    map.on('mouseleave', 'effect-core', () => {
+      map.getCanvas().style.cursor = '';
+      popup.remove();
+    });
+  }
+
+  // Touch (and click): tap a road to pin the readout, tap anywhere else to dismiss.
+  map.on('click', (e) => {
+    const f = map.queryRenderedFeatures(e.point, { layers: ['effect-core'] })[0];
+    if (f) show(e.lngLat, f.properties);
+    else popup.remove();
   });
 }
 
-function renderStats(stats: Stats | null) {
+function renderStats(stats: Partial<Stats> | null) {
   const el = document.getElementById('stats')!;
-  if (!stats || stats.runCount === 0) {
+  if (!stats || !stats.runCount) {
     el.innerHTML =
-      '<p class="muted">No data yet. Run <code>npm run export</code> to pull your runs.</p>';
+      '<p class="muted">No data yet. Run <code>npm run build:data</code> to pull your runs.</p>';
     return;
   }
-  const range = stats.dateRange
+  const range = stats.dateRange?.start && stats.dateRange?.end
     ? `${fmtDate(stats.dateRange.start)} – ${fmtDate(stats.dateRange.end)}`
     : '—';
+  const num = (v: number | undefined) => (typeof v === 'number' ? v.toLocaleString() : '—');
   el.innerHTML = `
-    ${stat(stats.runCount.toLocaleString(), 'Runs')}
-    ${stat(stats.totalMiles.toLocaleString(), 'Miles')}
-    ${stat(stats.avgGlucose.toString(), 'Avg mg/dL')}
-    ${stat(stats.timeInRange + '%', 'In range')}
+    ${stat(num(stats.runCount), 'Runs')}
+    ${stat(num(stats.totalMiles), 'Miles')}
+    ${stat(num(stats.avgGlucose), 'Avg mg/dL')}
+    ${stat(stats.timeInRange != null ? stats.timeInRange + '%' : '—', 'In range')}
     ${stat(range, 'Date range', true)}
   `;
 }
@@ -397,6 +519,7 @@ function fmtDate(iso: string): string {
 }
 
 function trendPhrase(effect: number): string {
+  if (!Number.isFinite(effect)) return 'no trend data';
   if (Math.abs(effect) < 0.15) return 'holds steady';
   const v = Math.abs(effect).toFixed(1);
   return effect > 0 ? `rising ${v}/min` : `falling ${v}/min`;
@@ -404,16 +527,22 @@ function trendPhrase(effect: number): string {
 
 const tirColor = (tir: number) => (tir >= 70 ? '#34d399' : tir >= 40 ? '#fbbf24' : '#ef4444');
 
-function renderSpots(spots: { best: Spot[]; watch: Spot[] } | null) {
-  const el = document.getElementById('spots-panel')!;
-  if (!spots || (!spots.best.length && !spots.watch.length)) {
-    el.innerHTML = '<h2>Notable spots</h2><p class="muted">Not enough repeated routes yet.</p>';
+// Spot names come from OSM Nominatim — never trust them as markup.
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function renderSpots(spots: SpotsData | null) {
+  const el = document.getElementById('spots-body')!;
+  const best = spots?.best?.filter(Boolean) ?? [];
+  const watch = spots?.watch?.filter(Boolean) ?? [];
+  if (!best.length && !watch.length) {
+    el.innerHTML = '<p class="muted">Not enough repeated routes yet.</p>';
     return;
   }
 
   const card = (s: Spot) => {
     const c = tirColor(s.tir);
-    const name = s.name || `Mile ${s.mileIn} area`;
+    const name = escapeHtml(s.name || `Mile ${s.mileIn} area`);
     return `<button class="spot-card" data-lng="${s.lng}" data-lat="${s.lat}" style="border-left-color:${c}">
       <div class="spot-card-head">
         <span class="spot-card-tir" style="color:${c}">${s.tir}%</span>
@@ -424,15 +553,15 @@ function renderSpots(spots: { best: Spot[]; watch: Spot[] } | null) {
   };
 
   el.innerHTML = `
-    <h2>Notable spots</h2>
-    <div class="spots-group-title">Steadiest stretches</div>
-    ${spots.best.map(card).join('')}
+    <div class="spots-group-title">Most in-range stretches</div>
+    ${best.map(card).join('')}
     <div class="spots-group-title">Worth a glance</div>
-    ${spots.watch.map(card).join('')}
+    ${watch.map(card).join('')}
   `;
 
   el.querySelectorAll<HTMLButtonElement>('.spot-card').forEach((btn) => {
     btn.addEventListener('click', () => {
+      userMoved = true;
       map.flyTo({
         center: [Number(btn.dataset.lng), Number(btn.dataset.lat)],
         zoom: 15.5,
@@ -443,12 +572,13 @@ function renderSpots(spots: { best: Spot[]; watch: Spot[] } | null) {
 }
 
 function renderLegend(mode: View) {
-  const el = document.getElementById('legend')!;
+  const el = document.getElementById('legend') as HTMLElement;
   const caption = `<p class="legend-caption">${VIEW_CAPTIONS[mode]}</p>`;
+  el.hidden = false;
 
   if (mode === 'heatmap') {
     el.innerHTML = `
-      <span class="legend-title">Running frequency</span>
+      <span class="legend-title">Where I run most (with CGM data)</span>
       <div class="legend-gradient" style="background:${heatGradientCss}"></div>
       <div class="legend-scale"><span>Rarely</span><span>Sometimes</span><span>Most-run roads</span></div>
       ${caption}
@@ -462,7 +592,7 @@ function renderLegend(mode: View) {
         <span class="legend-title">Average glucose by location</span>
         <div class="legend-gradient" style="background:${levelGradientCss}"></div>
         <div class="legend-scale"><span>Lower</span><span>In range</span><span>Higher</span></div>
-        <p class="legend-caption">My average blood sugar at each spot — green is in range. Hover a road for details.</p>
+        <p class="legend-caption">My average blood sugar at each spot — green is in range. Tap or hover a road for details.</p>
       `;
     } else {
       el.innerHTML = `

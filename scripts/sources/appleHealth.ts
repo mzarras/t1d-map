@@ -8,12 +8,11 @@
  * export.xml can be hundreds of MB, so glucose is streamed line-by-line.
  */
 
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { readFile } from 'node:fs/promises';
 import { resolve, basename } from 'node:path';
 import type { RunSource, GlucoseSource, Run, GlucoseReading } from './types';
-import { parseTrackString, listFiles } from './gpx';
+import { parseTracks, tracksToRuns, listFiles, readMaybeGzip, warnLossy, emptyStats } from './gpx';
 
 // Apple writes dates like "2026-05-27 20:02:30 -0400" → valid ISO with offset.
 function appleDate(raw: string): number {
@@ -26,8 +25,14 @@ export function appleHealthGlucose(opts: { file: string }): GlucoseSource {
   return {
     name: 'apple-health',
     async loadGlucose() {
+      const path = resolve(process.cwd(), opts.file);
+      if (!existsSync(path)) {
+        // Match gpx.ts: a missing export is a misconfiguration, not a crash.
+        console.warn(`  ! ${opts.file} not found — skipping apple-health glucose`);
+        return [];
+      }
       const rl = createInterface({
-        input: createReadStream(resolve(process.cwd(), opts.file), 'utf8'),
+        input: createReadStream(path, 'utf8'),
         crlfDelay: Infinity,
       });
       const readings: GlucoseReading[] = [];
@@ -54,14 +59,17 @@ export function appleHealthRuns(opts: { dir: string }): RunSource {
   return {
     name: 'apple-health',
     async loadRuns() {
-      const files = await listFiles(opts.dir, ['.gpx']);
+      const files = await listFiles(opts.dir, ['.gpx', '.gpx.gz']);
       const runs: Run[] = [];
       for (const file of files) {
+        const label = basename(file);
         try {
-          const samples = parseTrackString(await readFile(file, 'utf8'));
-          if (samples.length >= 2) runs.push({ id: basename(file), startTime: samples[0].time, samples });
+          const stats = emptyStats();
+          const tracks = parseTracks((await readMaybeGzip(file)).toString('utf8'), stats);
+          warnLossy(label, stats);
+          runs.push(...tracksToRuns(tracks, label));
         } catch (err) {
-          console.warn(`  ! could not parse ${basename(file)}: ${(err as Error).message}`);
+          console.warn(`  ! could not parse ${label}: ${(err as Error).message}`);
         }
       }
       console.log(`  apple-health: ${runs.length} runs from ${files.length} route files`);

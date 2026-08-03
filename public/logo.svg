@@ -1,17 +1,31 @@
-<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="T1D Map">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="T1D Map">
+  <title>T1D Map</title>
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2DD4BF"/>
-      <stop offset=".55" stop-color="#14B8A6"/>
-      <stop offset="1" stop-color="#22C55E"/>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#131d28"/>
+      <stop offset="1" stop-color="#0b1118"/>
+    </linearGradient>
+    <linearGradient id="high" x1="46" y1="14" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fbbf24"/>
+      <stop offset="1" stop-color="#fb923c"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="15" fill="url(#g)"/>
-  <!-- a winding route across a map, in white -->
-  <path d="M12 45 C 22 45, 21 27, 32 27 S 43 40, 52 19" fill="none"
-        stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity=".25"/>
-  <path d="M12 45 C 22 45, 21 27, 32 27 S 43 40, 52 19" fill="none"
-        stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="12" cy="45" r="3.4" fill="#fff"/>
-  <circle cx="52" cy="19" r="4.6" fill="#fff"/>
+
+  <!-- dark map tile -->
+  <rect width="64" height="64" rx="17" fill="url(#tile)"/>
+  <rect x=".6" y=".6" width="62.8" height="62.8" rx="16.4" fill="none"
+        stroke="#94a3b8" stroke-opacity=".16" stroke-width="1.2"/>
+
+  <!-- one route, drawn as a map pin, segmented by blood sugar:
+       coral = low, green = in range, amber/orange = high -->
+  <g fill="none" stroke-width="6.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M19.375 31.829 32 53l12.625-21.171a14.7 14.7 0 0 0 1.188-12.557"
+          stroke="url(#high)" stroke-linejoin="miter" stroke-miterlimit="6"/>
+    <path d="M19.375 31.829 27.581 45.59" stroke="#f87171"/>
+    <path d="M19.375 31.829a14.7 14.7 0 0 1-.698-13.741" stroke="#f87171"/>
+    <path d="M18.677 18.088a14.7 14.7 0 0 1 27.136 1.184" stroke="#34d399"/>
+  </g>
+
+  <!-- you are here -->
+  <circle cx="32" cy="24.3" r="4.8" fill="#eaf2f7"/>
 </svg>

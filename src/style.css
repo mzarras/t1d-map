@@ -181,11 +181,12 @@ body {
   top: 110px;
   right: 20px;
   z-index: 5;
+  display: flex;
+  flex-direction: column;
   width: 290px;
   max-width: calc(100vw - 40px);
   max-height: calc(100vh - 150px);
-  overflow-y: auto;
-  padding: 18px 18px 14px;
+  padding: 14px 18px;
   background: var(--surface);
   backdrop-filter: blur(14px);
   border: 1px solid var(--border);
@@ -195,11 +196,44 @@ body {
 .spots-panel[hidden] {
   display: none;
 }
-.spots-panel h2 {
-  margin: 0 0 4px;
+.spots-head {
+  margin: 0;
+  font-weight: 400;
+}
+.spots-toggle {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text);
   font-family: var(--serif);
   font-weight: 400;
   font-size: 22px;
+  text-align: left;
+}
+.spots-chevron {
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg) translate(-2px, -2px);
+  transition: transform 0.18s ease-out;
+}
+.spots-panel.collapsed .spots-chevron {
+  transform: rotate(-135deg) translate(-2px, -2px);
+}
+.spots-body {
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+.spots-panel.collapsed .spots-body {
+  display: none;
 }
 .spots-group-title {
   margin: 14px 0 8px;
@@ -265,6 +299,9 @@ body {
   border: 1px solid var(--border);
   border-radius: 12px;
 }
+.legend[hidden] {
+  display: none;
+}
 .legend-title {
   font-size: 11px;
   font-weight: 600;
@@ -309,7 +346,11 @@ body {
   color: var(--text);
 }
 
-/* Hover inspector popup (glucose-effect view) */
+/* Hover inspector popup (glucose-effect view). It never takes the pointer —
+   otherwise it steals the hover it was opened by and flickers. */
+.spot-popup {
+  pointer-events: none;
+}
 .spot-popup .maplibregl-popup-content {
   padding: 0;
   background: transparent;
@@ -358,6 +399,26 @@ body {
   text-align: right;
 }
 
+/* Failure notice (basemap unreachable, layers blew up) */
+.banner {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 16px;
+  background: rgba(69, 26, 26, 0.94);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 10px;
+  font-size: 13px;
+  color: #fecaca;
+}
+.banner[hidden] {
+  display: none;
+}
+
 /* MapLibre attribution: keep it subtle on the dark theme */
 .maplibregl-ctrl-attrib {
   background: rgba(11, 17, 24, 0.6) !important;
@@ -366,11 +427,99 @@ body {
   color: var(--muted) !important;
 }
 
-@media (max-width: 640px) {
+/* On desktop the dock is a no-op wrapper — its children position themselves. */
+.dock {
+  display: contents;
+}
+
+/* Phones: everything but the headline stacks into a bottom dock so nothing
+   overlaps, and the legend stays on screen. */
+@media (max-width: 700px) {
+  .brand {
+    top: 14px;
+    left: 14px;
+  }
   .panel {
-    width: calc(100vw - 48px);
+    top: 56px;
+    left: 12px;
+    width: calc(100vw - 24px);
+    max-width: none;
+    padding: 14px 16px;
   }
   .panel h1 {
-    font-size: 26px;
+    margin-bottom: 12px;
+    font-size: 24px;
+  }
+  .stats {
+    gap: 10px 14px;
+  }
+  .stat .num {
+    font-size: 20px;
+  }
+
+  .dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    pointer-events: none;
+  }
+  .dock > * {
+    position: static;
+    width: auto;
+    max-width: none;
+    pointer-events: auto;
+  }
+
+  .spots-panel {
+    order: 1;
+    max-height: 46vh;
+    padding: 10px 14px;
+  }
+  .spots-toggle {
+    font-size: 19px;
+  }
+  .legend {
+    order: 2;
+    gap: 7px;
+    padding: 11px 14px;
+  }
+  .legend-caption {
+    font-size: 12px;
+  }
+  .subcontrol {
+    order: 3;
+    align-self: center;
+  }
+  .controls {
+    order: 4;
+    justify-content: center;
+  }
+  .toggle {
+    flex: 1 1 auto;
+    padding: 9px 6px;
+    font-size: 12px;
+  }
+
+  /* The dock covers the bottom-right corner: drop the zoom buttons (pinch works)
+     and move the compact attribution up to the free top-right corner. */
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
+    display: none;
+  }
+  .maplibregl-ctrl-bottom-right {
+    top: 14px;
+    bottom: auto;
+    right: 2px;
+  }
+  .banner {
+    left: 12px;
+    right: 56px;
+    max-width: none;
+    transform: none;
   }
 }
