@@ -44,8 +44,45 @@ const GLUCOSE_MAX = 600;
 // Capped so a pause or a dropout can't let one sample dominate.
 const MAX_SAMPLE_WEIGHT_S = 30;
 
+// CloudFront silently stops compressing a response once it passes 10,000,000
+// bytes, so a baked collection that drifts over that line goes from ~1MB gzip
+// to the full raw payload for every visitor. Each collection is capped below
+// that with room to spare; growth costs resolution, never compression.
+const MAX_GLUCOSE_POINTS_BYTES = 8_500_000;
+
 type Feature = { type: 'Feature'; geometry: any; properties: Record<string, unknown> };
 const featureCollection = (features: Feature[]) => ({ type: 'FeatureCollection' as const, features });
+
+/** `keep` of `features`, spread evenly across the array and kept in order. */
+const thin = (features: Feature[], keep: number) =>
+  features.filter((_, i) => Math.floor((i * keep) / features.length) < Math.floor(((i + 1) * keep) / features.length));
+
+/**
+ * Serialize a FeatureCollection and write it, thinning first if it would blow
+ * past `maxBytes`. The stride is chosen from the overshoot rather than by
+ * halving, so a file 5% too big loses ~5% of its points; the loop repeats if
+ * the estimate lands short. No randomness — the same input bakes the same file.
+ * Returns how many features actually got written.
+ */
+async function writeFeatures(file: string, features: Feature[], maxBytes = MAX_GLUCOSE_POINTS_BYTES): Promise<number> {
+  let kept = features;
+  let json = JSON.stringify(featureCollection(kept));
+  while (Buffer.byteLength(json) > maxBytes && kept.length > 1) {
+    // 0.98 leaves headroom for the collection's fixed overhead and for
+    // features being unequal in size, so this usually converges in one pass.
+    const target = Math.max(1, Math.floor((kept.length * maxBytes * 0.98) / Buffer.byteLength(json)));
+    kept = thin(features, target);
+    json = JSON.stringify(featureCollection(kept));
+  }
+  if (kept.length < features.length) {
+    console.warn(
+      `  ! ${file} over the ${(maxBytes / 1e6).toFixed(1)}MB compression ceiling — ` +
+      `thinned to ${kept.length} of ${features.length} features (${(Buffer.byteLength(json) / 1e6).toFixed(1)}MB)`,
+    );
+  }
+  await writeFile(resolve(OUT_DIR, file), json);
+  return kept.length;
+}
 
 // ---------------------------------------------------------------------------
 // Config
@@ -398,9 +435,11 @@ async function main() {
 
   // 8. Write.
   await mkdir(OUT_DIR, { recursive: true });
-  await writeFile(resolve(OUT_DIR, 'runs.geojson'), JSON.stringify(featureCollection(lineFeatures)));
-  await writeFile(resolve(OUT_DIR, 'glucose-points.geojson'), JSON.stringify(featureCollection(pointFeatures)));
-  await writeFile(resolve(OUT_DIR, 'effect.geojson'), JSON.stringify(featureCollection(effectFeatures)));
+  await writeFeatures('runs.geojson', lineFeatures);
+  const writtenPoints = await writeFeatures('glucose-points.geojson', pointFeatures);
+  await writeFeatures('effect.geojson', effectFeatures);
+  // stats reports what shipped, not what was computed before any thinning.
+  stats.glucosePoints = writtenPoints;
   await writeFile(resolve(OUT_DIR, 'spots.json'), JSON.stringify({ best, watch }, null, 2));
   await writeFile(resolve(OUT_DIR, 'stats.json'), JSON.stringify(stats, null, 2));
 
@@ -409,7 +448,7 @@ async function main() {
     `  ✓ ${contributingRuns} runs (${withGlucose} with glucose), ${lineFeatures.length} colored segments` +
     (skippedRuns ? ` · ${skippedRuns} run${skippedRuns === 1 ? '' : 's'} skipped (no usable track)` : ''),
   );
-  console.log(`  ✓ ${pointFeatures.length} glucose points, ${effectFeatures.length} effect cells (${confidentBins} run ≥3×)`);
+  console.log(`  ✓ ${writtenPoints} glucose points, ${effectFeatures.length} effect cells (${confidentBins} run ≥3×)`);
   console.log(`  ✓ ${best.length} best + ${watch.length} watch spots (${geocoded} named)`);
   console.log(`  ✓ ${stats.totalMiles} mi · avg ${avgGlucose} mg/dL · ${timeInRange}% in range`);
   console.log(`  ✓ wrote ${OUT_DIR}/`);

@@ -187,6 +187,11 @@ resource "aws_cloudfront_distribution" "site" {
 # Bucket policy: read-only, scoped to THIS distribution via AWS:SourceArn.
 # Without that condition any CloudFront distribution in the account could read
 # the bucket.
+#
+# ListBucket is granted alongside GetObject so that a missing key answers
+# NoSuchKey (404) instead of AccessDenied (403): S3 only admits that an object
+# is absent to a caller allowed to list the bucket. It exposes no more than the
+# site already serves — the grantee is this distribution alone.
 # ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "site_bucket" {
@@ -194,6 +199,23 @@ data "aws_iam_policy_document" "site_bucket" {
     sid       = "AllowCloudFrontOACRead"
     actions   = ["s3:GetObject"]
     resources = ["${aws_s3_bucket.site.arn}/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "AWS:SourceArn"
+      values   = [aws_cloudfront_distribution.site.arn]
+    }
+  }
+
+  statement {
+    sid       = "AllowCloudFrontOACList"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.site.arn]
 
     principals {
       type        = "Service"
