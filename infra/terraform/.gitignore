@@ -1,0 +1,10 @@
+# Terraform state stays local (same convention as zen-predict-infra) and must
+# never be committed — it can contain resource metadata and is machine-local.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tfplan
+crash.log
