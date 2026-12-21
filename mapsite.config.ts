@@ -37,7 +37,7 @@ const config: MapsiteConfig = {
     // appleHealthGlucose({ file: 'apple_health_export/export.xml' }),
   ],
 
-  // Best-effort reverse-geocode the notable-spot names via OpenStreetMap.
+  // Name places and routes via OpenStreetMap.
   geocodeSpots: true,
 };
 

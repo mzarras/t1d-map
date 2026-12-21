@@ -6,68 +6,170 @@
     <title>T1D Map · Every run, every blood sugar</title>
     <meta name="description" content="Every run, overlaid with blood sugar — on one map. For people with type 1 diabetes who run." />
     <link rel="canonical" href="https://t1dmap.com/" />
-    <meta name="theme-color" content="#0b1118" />
+    <meta name="theme-color" content="#10191e" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://t1dmap.com/" />
     <meta property="og:site_name" content="T1D Map" />
     <meta property="og:title" content="T1D Map · Every run, every blood sugar" />
     <meta property="og:description" content="Every run, overlaid with blood sugar — on one map. For people with type 1 diabetes who run." />
-    <meta property="og:image" content="https://t1dmap.com/og-image.png" />
+    <meta property="og:image" content="https://t1dmap.com/year/latest.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="T1D Map · Every run, every blood sugar" />
     <meta name="twitter:description" content="Every run, overlaid with blood sugar — on one map. For people with type 1 diabetes who run." />
-    <meta name="twitter:image" content="https://t1dmap.com/og-image.png" />
+    <meta name="twitter:image" content="https://t1dmap.com/year/latest.jpg" />
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
   </head>
   <body>
-    <div id="map"></div>
+    <main class="app">
+      <section class="year" aria-label="Runs">
+        <header>
+          <h1>T1D Map</h1>
+          <p id="totals">Loading runs…</p>
+          <div class="links">
+            <button id="racesOpen">Races</button>
+            <button id="recapOpen">Year in review</button>
+            <button id="yearCard">Year poster</button>
+            <button id="ownOpen">Try your own run</button>
+          </div>
+        </header>
+        <div class="rows" id="rows" tabindex="0" role="listbox" aria-label="Runs by date. Up and down arrows step through them."><canvas id="tapestry"></canvas></div>
+        <div class="key">
+          <span><i class="low"></i>Under 70</span><span><i class="ok"></i>70 to 180</span><span><i class="high"></i>Over 180</span>
+        </div>
+      </section>
 
-    <header class="brand">
-      <img class="brand-mark" src="logo.svg" alt="T1D Map" />
-      <span class="brand-name">T1D&nbsp;Map</span>
-    </header>
+      <section class="mapwrap" aria-label="Map">
+        <form class="filters" id="filters" aria-label="Filter runs"></form>
+        <div class="stage">
+          <div id="map"></div>
+          <div class="colorby">
+            <label for="colorby">Color</label>
+            <select id="colorby">
+              <option value="glucose">Blood sugar</option>
+              <option value="trend">Rising or falling</option>
+              <option value="often">Where I run most</option>
+            </select>
+            <span id="trendKey" hidden><i style="background:#3f8fd6"></i>Falling <i style="background:#8b9a9d"></i>Steady <i style="background:#e2703a"></i>Rising</span>
+          </div>
+          <p class="banner" id="banner" role="status" hidden></p>
+        </div>
+      </section>
 
-    <div class="banner" id="banner" role="status" hidden></div>
+      <section class="trace" aria-label="Blood sugar by mile">
+        <div class="bar">
+          <div class="say"><p id="headline" aria-live="polite"></p><p id="detail"></p></div>
+          <div class="actions" id="runActions" hidden>
+            <button id="replayBtn" class="primary">Replay in 3D</button>
+            <button id="racePage">Race page</button>
+            <button id="duelOpen">Race another run</button>
+            <button id="compare"></button>
+            <button id="card">Share card</button>
+            <button id="clear">All runs</button>
+          </div>
+        </div>
+        <div class="plot" id="plot"><canvas id="chart"></canvas></div>
+      </section>
+    </main>
 
-    <section class="panel" id="stats-panel">
-      <button class="panel-toggle" id="stats-panel-toggle" aria-expanded="true" aria-controls="stats" aria-label="Collapse stats">−</button>
-      <h1>Every run.<br /><em>Every blood sugar.</em></h1>
-      <div class="stats" id="stats"><p class="muted">Loading…</p></div>
+    <section id="replay" class="replay" aria-label="Run replay" hidden>
+      <div data-rp="Stage" class="rp-stage"></div>
+      <div data-rp="Pins" class="rp-pins" aria-hidden="true"></div>
+      <div data-rp="Dot" class="rp-dot" aria-hidden="true"></div>
+      <header>
+        <div><h2 data-rp="Title"></h2><p data-rp="Sub"></p></div>
+        <button data-rp="Close">Close</button>
+      </header>
+      <footer>
+        <div class="rp-read">
+          <p class="rp-big"><b data-rp="Now"></b><span data-rp="Trend"></span></p>
+          <dl>
+            <div><dt>Mile</dt><dd data-rp="Mile"></dd></div>
+            <div><dt>Pace</dt><dd data-rp="Pace"></dd></div>
+            <div><dt>Heart rate</dt><dd data-rp="Hr"></dd></div>
+            <div><dt>Time</dt><dd data-rp="Time"></dd></div>
+          </dl>
+        </div>
+        <div data-rp="Trace" class="rp-trace" tabindex="0" role="slider" aria-label="Position in run, miles" aria-valuemin="0"><canvas data-rp="Canvas"></canvas></div>
+        <div class="rp-controls">
+          <button data-rp="Play" class="primary">Play</button>
+          <select data-rp="Speed" aria-label="Speed"><option value="0.5">Half speed</option><option value="1" selected>Normal speed</option><option value="2">Double speed</option></select>
+          <button data-rp="View">See whole run</button>
+          <button data-rp="Aerial">Aerial photos</button>
+          <button data-rp="Record">Save video</button>
+          <span data-rp="Note" role="status"></span><span data-rp="Ghosts"></span>
+        </div>
+      </footer>
     </section>
 
-    <!-- On desktop these are positioned individually; on narrow screens the dock
-         collapses them into a single bottom stack. -->
-    <div class="dock">
-      <aside class="spots-panel" id="spots-panel" hidden>
-        <h2 class="spots-head">
-          <button class="spots-toggle" id="spots-toggle" aria-expanded="true" aria-controls="spots-body">
-            Notable spots<span class="spots-chevron" aria-hidden="true"></span>
-          </button>
-        </h2>
-        <div class="spots-body" id="spots-body"><p class="muted">Loading…</p></div>
-      </aside>
+    <section id="duel" class="duel" aria-label="Race two runs" hidden>
+      <header><p id="duelGap" aria-live="off"></p><button id="duelClose">Close</button></header>
+      <div class="panes" id="duelPanes"></div>
+      <footer>
+        <button id="duelPlay" class="primary">Play</button>
+        <select id="duelSpeed" aria-label="Speed"><option value="0.5">Half speed</option><option value="1" selected>Normal speed</option><option value="2">Double speed</option></select>
+        <button id="duelView">See whole runs</button>
+        <input id="duelScrub" type="range" min="0" max="1000" value="0" aria-label="Race time" />
+        <span id="duelClock"></span>
+      </footer>
+    </section>
 
-      <section class="legend" id="legend" hidden></section>
+    <section id="racePageView" class="page" aria-label="Race" hidden></section>
 
-      <div class="subcontrol" id="effect-metric" role="group" aria-label="Glucose effect metric" hidden>
-        <button class="pill" data-metric="trend" aria-pressed="false">Trend</button>
-        <button class="pill active" data-metric="level" aria-pressed="true">Avg level</button>
+    <section id="recap" class="recap" aria-label="Year in review" hidden>
+      <div class="recap-frame">
+        <div class="recap-bars" id="recapBars" aria-hidden="true"></div>
+        <canvas id="recapCanvas" width="1080" height="1920" role="img"></canvas>
       </div>
-
-      <div class="controls" role="group" aria-label="Map view">
-        <button class="toggle" data-mode="routes" aria-pressed="false">Routes</button>
-        <button class="toggle" data-mode="heatmap" aria-pressed="false">Heatmap</button>
-        <button class="toggle active" data-mode="effect" aria-pressed="true">Glucose effect</button>
+      <p id="recapSay" class="hush" aria-live="polite"></p>
+      <div class="actions">
+        <button id="recapBack">Back</button><button id="recapPause">Pause</button><button id="recapNext" class="primary">Next</button>
+        <button id="recapOpenRun" hidden>Open this run</button><button id="recapSave">Save image</button><button id="recapVideo">Save as video</button><button id="recapLink">Copy link</button><button id="recapClose">Close</button>
       </div>
-    </div>
+      <p id="recapNote" role="status"></p>
+    </section>
+
+    <dialog id="cardDialog" aria-label="Share card">
+      <div class="studio">
+        <div class="easel"><canvas id="cardCanvas" width="1080" height="1350"></canvas></div>
+        <form id="cardForm">
+          <div id="cardStyles" class="styles" role="group" aria-label="Style"></div>
+          <p id="cardHint"></p>
+          <label>Title<input id="cardTitle" type="text" maxlength="60" /></label>
+          <div class="pair">
+            <label>Size<select id="cardSize"><option value="post">Post, 4:5</option><option value="story">Story, 9:16</option><option value="square">Square</option><option value="wide">Wide, 16:9</option></select></label>
+            <label>Background<select id="cardBack"><option value="dark">Dark</option><option value="light">Light</option><option value="photo">Your photo</option><option value="clear">Transparent</option></select></label>
+          </div>
+          <input id="cardPhoto" type="file" accept="image/*" hidden />
+          <fieldset><legend>Numbers, up to 4</legend><div id="cardFacts" class="facts"></div></fieldset>
+          <div class="actions">
+            <button type="button" id="cardSave" class="primary">Download image</button>
+            <button type="button" id="cardVideo">Download video</button>
+            <button type="button" id="cardShare" hidden>Share</button>
+            <button type="button" id="cardCopy">Copy image</button>
+            <button type="button" id="cardLink">Copy link</button>
+            <button type="button" data-close>Close</button>
+          </div>
+          <p id="cardNote" role="status"></p>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="ownDialog" aria-labelledby="ownTitle">
+      <h2 id="ownTitle">Try your own run</h2>
+      <p>Your files are read here in your browser and never uploaded. The map tiles for the area you ran still load from the map providers.</p>
+      <label class="file">Runs (.fit, .gpx or .tcx)<input id="ownRuns" type="file" multiple accept=".fit,.gpx,.tcx" /></label>
+      <label class="file">Blood sugar (Dexcom, Libre or Glooko .csv)<input id="ownGlucose" type="file" accept=".csv" /></label>
+      <p id="ownNote" role="status"></p>
+      <div class="actions"><button id="ownGo" class="primary">Show my runs</button><button data-close>Cancel</button></div>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

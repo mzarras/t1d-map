@@ -12,7 +12,8 @@ import { createReadStream, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { resolve, basename } from 'node:path';
 import type { RunSource, GlucoseSource, Run, GlucoseReading } from './types';
-import { parseTracks, tracksToRuns, listFiles, readMaybeGzip, warnLossy, emptyStats } from './gpx';
+import { listFiles, readMaybeGzip } from './gpx';
+import { parseTracks, tracksToRuns, warnLossy, emptyStats } from '../lib/parseTracks';
 
 // Apple writes dates like "2026-05-27 20:02:30 -0400" → valid ISO with offset.
 function appleDate(raw: string): number {

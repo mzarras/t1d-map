@@ -5,7 +5,8 @@
 # The two things worth protecting here are the Nightscout token (read access to
 # a person's entire CGM history) and the site bucket (a public web page). So:
 # GetSecretValue names the two secret ARNs individually rather than a wildcard,
-# and the site-bucket grant is PutObject on data/* only — the handler has no way
+# and the site-bucket grant is PutObject on data/* and the link preview folders
+# (run/*, race/*, year/*) only — the handler has no way
 # to touch index.html, the hashed assets, or anything else the site serves, and
 # no way to delete objects at all.
 # -----------------------------------------------------------------------------
@@ -63,14 +64,15 @@ data "aws_iam_policy_document" "refresh" {
     resources = [
       "${aws_s3_bucket.data.arn}/fit/*",
       "${aws_s3_bucket.data.arn}/glucose/*",
+      "${aws_s3_bucket.data.arn}/fuel/*",
     ]
   }
 
-  # Publish the baked feeds. data/* only — see the file header.
+  # Publish the baked feeds and the link previews — see the file header.
   statement {
     sid       = "PublishSiteData"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.site.arn}/data/*"]
+    resources = [for p in ["data", "run", "race", "year"] : "${aws_s3_bucket.site.arn}/${p}/*"]
   }
 
   # The filenames under data/ never change, so the edges need to be told the

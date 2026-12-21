@@ -1,92 +1,32 @@
 /**
  * Build step: load runs + glucose from the configured source adapters, join
- * glucose onto each GPS track by time, aggregate, and bake the static GeoJSON
- * the site reads from public/data/.
+ * them by time, and bake public/data/runs.json for the site.
  *
  *   npm run build:data
  *
- * Sources are chosen in mapsite.config.ts (or mapsite.config.local.ts, which
- * is gitignored — use it for private sources like a personal API). This file is
- * completely source-agnostic; see scripts/sources/types.ts for the contract.
+ * Sources are chosen in mapsite.config.ts (or mapsite.config.local.ts, which is
+ * gitignored). See scripts/sources/types.ts for the contract.
  */
 
 import 'dotenv/config';
-import { writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import {
-  interpolateGlucoseOntoSamples,
-  buildPolylineSegments,
-  type InterpolatedSample,
-  type WorkoutSample,
-} from './lib/glucoseMapInterpolation';
-import {
-  METERS_PER_MILE, r5, binKey, haversineMeters, sampleSlopes, pickSpots, geocode, sleep,
-  type BinStat, type Spot,
-} from './lib/aggregate';
+import { buildTrack, fuelFor, packData, sunAt, type RunRecord, type SiteData } from './lib/track';
+import { cluster, groupRoutes, hideHome, placeName, weatherFor, type Cache, type Weather } from './lib/enrich';
+import { METERS_PER_MILE } from './lib/aggregate';
 import type { MapsiteConfig, Run, GlucoseReading, RunSource, GlucoseSource } from './sources/types';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const DEFAULT_OUT_DIR = resolve(ROOT, 'public/data');
-// Where step 8 writes. Module-level (rather than threaded through every writer)
-// so writeFeatures() can see it; buildData() sets it once per invocation, which
-// is what lets the daily-refresh Lambda bake into its own scratch directory.
-let OUT_DIR = DEFAULT_OUT_DIR;
-const HEATMAP_SAMPLE_STRIDE = 3;
 const WINDOW_MS = 2 * 60 * 60 * 1000; // glucose ±2h around each run
 
 // Physiologically plausible CGM range. Anything outside is a sensor artefact or
 // a unit-conversion mistake upstream, and would drag every average with it.
 const GLUCOSE_MIN = 20;
 const GLUCOSE_MAX = 600;
-
-// A GPS sample stands for the time since the previous one, so stats are
-// weighted by seconds-on-the-road rather than by sample count (otherwise a
-// 1s-cadence watch outvotes a 10s-cadence one 10× over the same stretch).
-// Capped so a pause or a dropout can't let one sample dominate.
-const MAX_SAMPLE_WEIGHT_S = 30;
-
-// CloudFront silently stops compressing a response once it passes 10,000,000
-// bytes, so a baked collection that drifts over that line goes from ~1MB gzip
-// to the full raw payload for every visitor. Each collection is capped below
-// that with room to spare; growth costs resolution, never compression.
-const MAX_GLUCOSE_POINTS_BYTES = 8_500_000;
-
-type Feature = { type: 'Feature'; geometry: any; properties: Record<string, unknown> };
-const featureCollection = (features: Feature[]) => ({ type: 'FeatureCollection' as const, features });
-
-/** `keep` of `features`, spread evenly across the array and kept in order. */
-const thin = (features: Feature[], keep: number) =>
-  features.filter((_, i) => Math.floor((i * keep) / features.length) < Math.floor(((i + 1) * keep) / features.length));
-
-/**
- * Serialize a FeatureCollection and write it, thinning first if it would blow
- * past `maxBytes`. The stride is chosen from the overshoot rather than by
- * halving, so a file 5% too big loses ~5% of its points; the loop repeats if
- * the estimate lands short. No randomness — the same input bakes the same file.
- * Returns how many features actually got written.
- */
-async function writeFeatures(file: string, features: Feature[], maxBytes = MAX_GLUCOSE_POINTS_BYTES): Promise<number> {
-  let kept = features;
-  let json = JSON.stringify(featureCollection(kept));
-  while (Buffer.byteLength(json) > maxBytes && kept.length > 1) {
-    // 0.98 leaves headroom for the collection's fixed overhead and for
-    // features being unequal in size, so this usually converges in one pass.
-    const target = Math.max(1, Math.floor((kept.length * maxBytes * 0.98) / Buffer.byteLength(json)));
-    kept = thin(features, target);
-    json = JSON.stringify(featureCollection(kept));
-  }
-  if (kept.length < features.length) {
-    console.warn(
-      `  ! ${file} over the ${(maxBytes / 1e6).toFixed(1)}MB compression ceiling — ` +
-      `thinned to ${kept.length} of ${features.length} features (${(Buffer.byteLength(json) / 1e6).toFixed(1)}MB)`,
-    );
-  }
-  await writeFile(resolve(OUT_DIR, file), json);
-  return kept.length;
-}
 
 // ---------------------------------------------------------------------------
 // Config
@@ -185,22 +125,6 @@ function lowerBoundMs(arr: { ms: number }[], target: number): number {
   return lo;
 }
 
-/** Seconds of run time each sample stands for, capped at MAX_SAMPLE_WEIGHT_S. */
-function sampleWeights(samples: InterpolatedSample[]): number[] {
-  const n = samples.length;
-  const w = new Array<number>(n).fill(0);
-  if (n === 0) return w;
-  for (let i = 0; i < n; i++) {
-    // The first sample borrows the following interval so it isn't weightless.
-    const dtMs = i > 0
-      ? samples[i].absoluteTimeMs - samples[i - 1].absoluteTimeMs
-      : (n > 1 ? samples[1].absoluteTimeMs - samples[0].absoluteTimeMs : 1000);
-    if (!Number.isFinite(dtMs) || dtMs <= 0) { w[i] = 0; continue; }
-    w[i] = Math.min(dtMs / 1000, MAX_SAMPLE_WEIGHT_S);
-  }
-  return w;
-}
-
 // ---------------------------------------------------------------------------
 
 export interface BuildOptions {
@@ -212,7 +136,6 @@ export interface BuildOptions {
 
 export async function buildData(options: BuildOptions = {}) {
   console.log('▸ mapsite build');
-  OUT_DIR = options.outDir ?? DEFAULT_OUT_DIR;
   const config = options.config ?? (await loadConfig());
 
   // 1. Load runs from every run source, then normalize: samples sorted by time,
@@ -257,213 +180,108 @@ export async function buildData(options: BuildOptions = {}) {
     (failedSources ? ` (${failedSources} source${failedSources === 1 ? '' : 's'} failed — see warnings above)` : ''),
   );
 
-  // 4. Per-run: join glucose, color by zone, accumulate effect bins + heatmap points.
-  const lineFeatures: Feature[] = [];
-  const pointFeatures: Feature[] = [];
-  const bins = new Map<string, BinStat>();
-  const runProcessed: { pts: { lng: number; lat: number; bin: string }[] }[] = [];
-  let totalMeters = 0;
-  let withGlucose = 0;
-  let contributingRuns = 0;
-  // Time-weighted global glucose accumulators (seconds as the weight).
-  let statW = 0;
-  let statSumG = 0;
-  let statInRangeW = 0;
+  // 4. Join glucose onto each run. A run with no CGM coverage still counts:
+  //    totals should match the watch.
+  const { items: treatmentsRaw } = await loadFrom(config.treatments ?? [], 'treatment', (t) => t.loadTreatments(range));
+  const treatments = treatmentsRaw
+    .map((t) => ({ ...t, ms: Date.parse(t.time) }))
+    .filter((t) => Number.isFinite(t.ms))
+    .sort((a, b) => a.ms - b.ms);
+  const loggingSince = treatments[0]?.ms ?? Infinity;
 
-  for (const run of runs) {
-    const startMs = new Date(run.startTime).getTime();
-    const endMs = new Date(run.samples[run.samples.length - 1].time).getTime();
-    const samples: WorkoutSample[] = run.samples.map((s) => ({
-      t: (new Date(s.time).getTime() - startMs) / 1000,
-      lat: s.lat,
-      lng: s.lng,
-    }));
+  const ms = (r: Run) => Date.parse(r.startTime);
+  const endMs = (r: Run) => Date.parse(r.samples[r.samples.length - 1].time);
+  const tracks = runs.map((r) => {
+    const near: typeof glucose = [];
+    for (let i = lowerBoundMs(glucose, ms(r) - WINDOW_MS); i < glucose.length && glucose[i].ms <= endMs(r) + WINDOW_MS; i++) near.push(glucose[i]);
+    return buildTrack(r, near);
+  });
 
-    // Glucose within this run's window, in the shape the interpolator expects.
-    // `glucose` is sorted, so binary-search the start instead of rescanning it all.
-    const from = lowerBoundMs(glucose, startMs - WINDOW_MS);
-    const until = endMs + WINDOW_MS;
-    const windowGlucose: { timestamp: string; glucoseValue: number }[] = [];
-    for (let i = from; i < glucose.length && glucose[i].ms <= until; i++) {
-      windowGlucose.push({ timestamp: glucose[i].time, glucoseValue: glucose[i].value });
-    }
+  // 5. Context across runs. Order matters: routes are matched on the full
+  //    traces, and only then is anything near home blanked out.
+  const cacheFile = resolve(ROOT, 'data-in/enrich-cache.json');
+  const cache: Cache = existsSync(cacheFile) ? JSON.parse(await readFile(cacheFile, 'utf8')) : {};
+  const starts = runs.map((r) => r.samples[0]);
+  const place = cluster(starts, 40_000);
+  const routes = groupRoutes(tracks);
+  const zones = hideHome(tracks, config.hideHomeM ?? 300);
 
-    const interpolated = interpolateGlucoseOntoSamples(samples, windowGlucose, run.startTime);
-    const segments = buildPolylineSegments(interpolated);
-    if (segments.length === 0) continue;
-    contributingRuns++;
-
-    const weights = sampleWeights(interpolated);
-
-    const dateLabel = run.startTime.slice(0, 10);
-    for (const seg of segments) {
-      if (seg.coordinates.length < 2) continue;
-      lineFeatures.push({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: seg.coordinates.map((c) => [r5(c.longitude), r5(c.latitude)]) },
-        properties: { zone: seg.zone ?? 'null', runId: run.id, date: dateLabel },
-      });
-    }
-
-    // Heatmap points are a visual sample of the track (strided to keep the file
-    // small); the headline stats below are computed from every sample instead.
-    for (let s = 0; s < interpolated.length; s += HEATMAP_SAMPLE_STRIDE) {
-      const sample = interpolated[s];
-      if (sample.glucoseValue == null || sample.lat == null || sample.lng == null) continue;
-      pointFeatures.push({
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: [r5(sample.lng), r5(sample.lat)] },
-        properties: { glucose: Math.round(sample.glucoseValue) },
-      });
-    }
-
-    const slopes = sampleSlopes(interpolated);
-    let cumMeters = 0;
-    const runPts: { lng: number; lat: number; bin: string }[] = [];
-    for (let s = 0; s < interpolated.length; s++) {
-      const cur = interpolated[s];
-      if (cur.lat == null || cur.lng == null) continue;
-      const prev = interpolated[s - 1];
-      if (s > 0 && prev.lat != null && prev.lng != null) {
-        cumMeters += haversineMeters(prev.lng!, prev.lat!, cur.lng, cur.lat);
-      }
-      const w = weights[s];
-      const key = binKey(cur.lat, cur.lng);
-      let b = bins.get(key);
-      if (!b) {
-        b = { key, lat: cur.lat, lng: cur.lng, runs: new Set(), wG: 0, sumG: 0, inRangeW: 0, wS: 0, sumS: 0, wMile: 0, sumMile: 0 };
-        bins.set(key, b);
-      }
-      b.runs.add(run.id);
-      b.wMile += w;
-      b.sumMile += w * (cumMeters / METERS_PER_MILE);
-      if (cur.glucoseValue != null) {
-        b.wG += w;
-        b.sumG += w * cur.glucoseValue;
-        const inRange = cur.glucoseValue >= 70 && cur.glucoseValue <= 180;
-        if (inRange) b.inRangeW += w;
-        statW += w;
-        statSumG += w * cur.glucoseValue;
-        if (inRange) statInRangeW += w;
-      }
-      if (slopes[s] != null) { b.wS += w; b.sumS += w * slopes[s]!; }
-      runPts.push({ lng: cur.lng, lat: cur.lat, bin: key });
-    }
-    runProcessed.push({ pts: runPts });
-
-    totalMeters += cumMeters;
-    if (interpolated.some((s) => s.glucoseValue != null)) withGlucose++;
+  const names = config.geocodeSpots !== false;
+  const places: SiteData['places'] = [];
+  const weather: (Weather | null)[] = [];
+  for (const [p, c] of place.centers.entries()) {
+    const here = runs.filter((_, i) => place.of[i] === p);
+    places.push({ name: (names && (await placeName(c, 10, cache))) || `Place ${p + 1}` });
+    const day = (t: number, off: number) => new Date(Math.min(t + off, Date.now())).toISOString().slice(0, 10);
+    weather.push(config.weather === false ? null : await weatherFor(c, day(ms(here[0]), -864e5), day(endMs(here[here.length - 1]), 864e5), cache));
   }
+  const routeInfo: SiteData['routes'] = [];
+  for (const g of routes.members) {
+    const t = tracks[g[0]];
+    // Name it after wherever it gets furthest from the start.
+    const s = starts[g[0]];
+    let far = 0;
+    let at = -1;
+    t.lng.forEach((x, i) => { if (x == null) return; const d = Math.hypot(x - s.lng, t.lat[i]! - s.lat); if (d > far) { far = d; at = i; } });
+    const miles = +(g.reduce((sum, i) => sum + tracks[i].mi.at(-1)!, 0) / g.length).toFixed(1);
+    const via = names && at >= 0 ? await placeName({ lng: t.lng[at]!, lat: t.lat[at]! }, 17, cache) : null;
+    routeInfo.push({ name: via ? `${miles} mi via ${via.replace(/ (Northeast|Northwest|Southeast|Southwest)$/, '')}` : `${miles} mi route`, miles });
+  }
+  await writeFile(cacheFile, JSON.stringify(cache)).catch(() => {}); // read-only on Lambda; a cache is optional
 
-  const skippedRuns = runs.length - contributingRuns;
+  // 6. Assemble.
+  const records: RunRecord[] = runs.map((r, i) => {
+    const wx = weather[place.of[i]];
+    const tz = wx?.timezone;
+    // Without a known zone, solar time is close enough for a date and an hour.
+    const local = new Date(tz ? ms(r) : ms(r) + (starts[i].lng / 15) * 36e5);
+    const part = (o: Intl.DateTimeFormatOptions, l = 'en-CA') => local.toLocaleString(l, { ...o, timeZone: tz ?? 'UTC' });
+    const date = part({ year: 'numeric', month: '2-digit', day: '2-digit' });
+    const t = tracks[i];
+    return {
+      id: i,
+      date,
+      hour: Number(part({ hour: '2-digit', hourCycle: 'h23' }, 'en-GB')),
+      title: r.title,
+      miles: +((r.distanceM ?? t.mi.at(-1)! * METERS_PER_MILE) / METERS_PER_MILE).toFixed(3),
+      minutes: +((r.movingS ?? (endMs(r) - ms(r)) / 1000) / 60).toFixed(1),
+      hr: r.avgHr,
+      climbFt: r.ascentM == null ? undefined : Math.round(r.ascentM * 3.28084),
+      tempF: wx?.hours[Math.round((ms(r) + endMs(r)) / 2 / 36e5)],
+      place: place.of[i],
+      route: routes.of[i],
+      sun: [...sunAt(ms(r), starts[i].lat, starts[i].lng), ...sunAt(endMs(r), starts[i].lat, starts[i].lng)] as RunRecord['sun'],
+      fuel: ms(r) >= loggingSince ? fuelFor(r, treatments) : null,
+      track: t,
+    };
+  });
 
-  // 5. Aggregate stats (time-weighted, so cadence differences don't skew them).
-  const avgGlucose = statW ? Math.round(statSumG / statW) : 0;
-  const timeInRange = statW ? Math.round((statInRangeW / statW) * 100) : 0;
+  // 7. Headline stats, weighted by time so a slow mile counts for more than a fast one.
+  let w = 0; let sum = 0; let inRange = 0;
+  for (const t of tracks) for (let i = 1; i < t.min.length; i++) {
+    const g = t.g[i];
+    if (g == null) continue;
+    const dt = Math.min(t.min[i] - t.min[i - 1], 0.5);
+    w += dt; sum += dt * g; if (g >= 70 && g <= 180) inRange += dt;
+  }
   const stats = {
-    runCount: contributingRuns,
-    totalMiles: +(totalMeters / METERS_PER_MILE).toFixed(1),
-    avgGlucose,
-    timeInRange,
-    glucosePoints: pointFeatures.length,
-    dateRange: { start: new Date(minStart).toISOString().slice(0, 10), end: new Date(maxEnd).toISOString().slice(0, 10) },
+    runCount: records.length,
+    totalMiles: +records.reduce((n, r) => n + r.miles, 0).toFixed(1),
+    avgGlucose: w ? Math.round(sum / w) : 0,
+    timeInRange: w ? Math.round((inRange / w) * 100) : 0,
+    dateRange: { start: records[0].date, end: records[records.length - 1].date },
     generatedAt: new Date().toISOString(),
   };
 
-  // 6. Glucose-effect network: each ~33m cell drawn once with its cross-run
-  //    aggregates. Each cell's line reaches one point into the next cell so
-  //    adjacent cells share a boundary vertex and the network draws unbroken —
-  //    same overlap trick buildPolylineSegments uses for the zone segments.
-  const effectFeatures: Feature[] = [];
-  const emitted = new Set<string>();
-  const xy = (p: { lng: number; lat: number }): [number, number] => [r5(p.lng), r5(p.lat)];
-
-  for (const rp of runProcessed) {
-    const pts = rp.pts;
-    let i = 0;
-    while (i < pts.length) {
-      const key = pts[i].bin;
-      let j = i;
-      while (j + 1 < pts.length && pts[j + 1].bin === key) j++;
-
-      if (!emitted.has(key)) {
-        const coords: [number, number][] = [];
-        for (let k = i; k <= j; k++) coords.push(xy(pts[k]));
-        if (j + 1 < pts.length) {
-          coords.push(xy(pts[j + 1])); // share the boundary with the next cell
-        } else if (coords.length < 2 && i > 0) {
-          // Last cell of the run with a single point: borrow the point behind
-          // it so the cell still renders (and still shares a boundary).
-          coords.unshift(xy(pts[i - 1]));
-        }
-        if (coords.length >= 2) {
-          const b = bins.get(key)!;
-          effectFeatures.push({
-            type: 'Feature',
-            geometry: { type: 'LineString', coordinates: coords },
-            properties: {
-              effect: b.wS ? +(b.sumS / b.wS).toFixed(2) : null,
-              level: b.wG ? Math.round(b.sumG / b.wG) : null,
-              tir: b.wG ? Math.round((b.inRangeW / b.wG) * 100) : null,
-              passes: b.runs.size,
-              mileIn: b.wMile ? +(b.sumMile / b.wMile).toFixed(1) : 0,
-            },
-          });
-          emitted.add(key);
-        }
-      }
-      i = j + 1;
-    }
-  }
-  const confidentBins = [...bins.values()].filter((b) => b.runs.size >= 3).length;
-
-  // 7. Rank notable spots (cells run ≥4×) for the best/worst cards. Only cells
-  //    that actually got drawn are eligible — a card must point at a road the
-  //    map renders.
-  const candidates: Spot[] = [...bins.values()]
-    .filter((b) => emitted.has(b.key) && b.runs.size >= 4 && b.wG > 0)
-    .map((b) => ({
-      lat: r5(b.lat),
-      lng: r5(b.lng),
-      tir: Math.round((b.inRangeW / b.wG) * 100),
-      level: Math.round(b.sumG / b.wG),
-      effect: b.wS ? +(b.sumS / b.wS).toFixed(2) : 0,
-      passes: b.runs.size,
-      mileIn: b.wMile ? +(b.sumMile / b.wMile).toFixed(1) : 0,
-    }));
-  // Time-in-range decides; passes/effect only break ties, so a heavily-run cell
-  // can't outrank a genuinely better one on volume alone.
-  const tiebreak = (n: number) => Math.min(Math.max(Math.round(n), 0), 99);
-  const best = pickSpots(candidates, (s) => s.tir * 10000 + tiebreak(s.passes), 3, []);
-  const watch = pickSpots(candidates, (s) => (100 - s.tir) * 10000 + tiebreak(Math.abs(s.effect) * 10), 3, best);
-
-  if (config.geocodeSpots !== false) {
-    for (const s of [...best, ...watch]) {
-      s.name = await geocode(s.lat, s.lng);
-      await sleep(1100); // Nominatim asks for ≤1 req/sec
-    }
-  }
-  const geocoded = [...best, ...watch].filter((s) => s.name).length;
-
   // 8. Write.
-  await mkdir(OUT_DIR, { recursive: true });
-  await writeFeatures('runs.geojson', lineFeatures);
-  const writtenPoints = await writeFeatures('glucose-points.geojson', pointFeatures);
-  await writeFeatures('effect.geojson', effectFeatures);
-  // stats reports what shipped, not what was computed before any thinning.
-  stats.glucosePoints = writtenPoints;
-  await writeFile(resolve(OUT_DIR, 'spots.json'), JSON.stringify({ best, watch }, null, 2));
-  await writeFile(resolve(OUT_DIR, 'stats.json'), JSON.stringify(stats, null, 2));
-
-  console.log('');
-  console.log(
-    `  ✓ ${contributingRuns} runs (${withGlucose} with glucose), ${lineFeatures.length} colored segments` +
-    (skippedRuns ? ` · ${skippedRuns} run${skippedRuns === 1 ? '' : 's'} skipped (no usable track)` : ''),
-  );
-  console.log(`  ✓ ${writtenPoints} glucose points, ${effectFeatures.length} effect cells (${confidentBins} run ≥3×)`);
-  console.log(`  ✓ ${best.length} best + ${watch.length} watch spots (${geocoded} named)`);
-  console.log(`  ✓ ${stats.totalMiles} mi · avg ${avgGlucose} mg/dL · ${timeInRange}% in range`);
-  console.log(`  ✓ wrote ${OUT_DIR}/`);
+  const outDir = options.outDir ?? DEFAULT_OUT_DIR;
+  await mkdir(outDir, { recursive: true });
+  const json = JSON.stringify(packData({ generatedAt: stats.generatedAt, places, routes: routeInfo, runs: records }));
+  await writeFile(resolve(outDir, 'runs.json'), json);
+  await writeFile(resolve(outDir, 'stats.json'), JSON.stringify(stats, null, 2));
+  console.log(`  ✓ ${stats.runCount} runs, ${stats.totalMiles} mi · avg ${stats.avgGlucose} mg/dL · ${stats.timeInRange}% in range`);
+  console.log(`  ✓ ${places.length} places, ${routeInfo.length} repeated routes, ${zones} hidden start zone(s)`);
+  console.log(`  ✓ wrote ${outDir}/runs.json (${(json.length / 1e6).toFixed(2)} MB)`);
   return stats;
 }
 

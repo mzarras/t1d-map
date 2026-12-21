@@ -9,6 +9,7 @@
  *
  *   fit/<labelId>.fit          one raw COROS FIT file per run, never re-fetched
  *   glucose/glucose-history.csv  append-only CGM history
+ *   fuel/treatments.json       append-only carbs and insulin
  *
  * Nightscout keeps about a month of entries and COROS throttles hard, so a
  * pipeline that re-derived the map from the APIs each day would quietly lose
@@ -20,8 +21,9 @@
  */
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 
 import {
   S3Client,
@@ -33,8 +35,10 @@ import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-sec
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront';
 
 import { buildData } from '../../../scripts/build';
+import { buildPages } from '../../../scripts/pages';
 import { fitRuns } from '../../../scripts/sources/fit';
 import { csvGlucose } from '../../../scripts/sources/csvGlucose';
+import { fileTreatments, nightscoutTreatments } from '../../../scripts/sources/treatments';
 import {
   CorosRateLimited,
   downloadFit,
@@ -45,6 +49,7 @@ import {
   yyyymmdd,
 } from './coros';
 import { fetchNightscout, latestTimestamp, mergeGlucoseCsv } from './glucoseStore';
+import { mergeFuel, newestFuel, parseFuel } from './fuelStore';
 
 // The site is 2026-onward by the owner's decision; nothing earlier is queried.
 const START_DAY = process.env.COROS_START_DAY || '20260101';
@@ -66,13 +71,17 @@ const OVERLAP_MS = 60 * 60 * 1000;
 
 const FIT_PREFIX = 'fit/';
 const GLUCOSE_KEY = 'glucose/glucose-history.csv';
+const FUEL_KEY = 'fuel/treatments.json';
 const SITE_DATA_PREFIX = 'data/';
 const DATA_CACHE_CONTROL = 'public, max-age=300';
 
 const TMP = '/tmp/t1dmap';
 const RUNS_DIR = join(TMP, 'runs');
 const CSV_PATH = join(TMP, 'glucose-history.csv');
+const FUEL_PATH = join(TMP, 'treatments.json');
 const OUT_DIR = join(TMP, 'out');
+const PAGES_DIR = join(TMP, 'pages');
+const FONT_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fonts'); // put there by build.mjs
 
 const s3 = new S3Client({});
 const secrets = new SecretsManagerClient({});
@@ -219,15 +228,48 @@ async function syncGlucose(): Promise<{ added: number; total: number; csv: strin
   return merged;
 }
 
+/**
+ * New Nightscout treatments -> fuel/treatments.json. Carbs and insulin are an
+ * extra: if Nightscout won't answer, publish with what the archive has. An
+ * archive that exists but can't be parsed throws, so it is never overwritten.
+ */
+async function syncFuel(): Promise<string> {
+  const existing = parseFuel((await getObject(DATA_BUCKET(), FUEL_KEY))?.toString('utf8') ?? '');
+  const now = Date.now();
+  const newest = newestFuel(existing);
+  // Entries are often logged late, so always look back at least 48 hours.
+  const since = newest === null
+    ? now - MAX_LOOKBACK_MS
+    : Math.min(Math.max(newest - OVERLAP_MS, now - MAX_LOOKBACK_MS), now - MIN_LOOKBACK_MS);
+
+  let merged = existing;
+  try {
+    const secret = await getSecret<{ url: string; token?: string }>(env('NS_SECRET_ARN'));
+    const fresh = await nightscoutTreatments(secret).loadTreatments({ start: new Date(since), end: new Date(now) });
+    merged = mergeFuel(existing, fresh);
+  } catch (err) {
+    console.warn(`  ! treatments: ${(err as Error).message} — using the archive only`);
+  }
+  const body = JSON.stringify(merged);
+  console.log(`  fuel: +${merged.length - existing.length} new (${merged.length} total)`);
+  if (merged.length > existing.length) {
+    await s3.send(
+      new PutObjectCommand({ Bucket: DATA_BUCKET(), Key: FUEL_KEY, Body: body, ContentType: 'application/json' }),
+    );
+  }
+  return body;
+}
+
 // ---------------------------------------------------------------------------
 // Step 4: archive -> /tmp, then bake
 // ---------------------------------------------------------------------------
 
-async function stageInputs(fitKeys: string[], csv: string): Promise<void> {
+async function stageInputs(fitKeys: string[], csv: string, fuel: string): Promise<void> {
   await rm(TMP, { recursive: true, force: true });
   await mkdir(RUNS_DIR, { recursive: true });
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(CSV_PATH, csv);
+  await writeFile(FUEL_PATH, fuel);
 
   await pooled(fitKeys, 8, async (key) => {
     const body = await getObject(DATA_BUCKET(), key);
@@ -254,6 +296,38 @@ async function publish(): Promise<string[]> {
     );
   });
   console.log(`  published ${files.length} file(s) to s3://${SITE_BUCKET()}/${SITE_DATA_PREFIX}`);
+  await invalidate([`/${SITE_DATA_PREFIX}*`]);
+  return files;
+}
+
+/**
+ * The page and picture behind every shared link. An extra: the map is already
+ * published by now, so a failure here is logged and costs only stale previews.
+ */
+async function publishPages(): Promise<number> {
+  try {
+    const paths = await buildPages({ data: join(OUT_DIR, 'runs.json'), outDir: PAGES_DIR, siteUrl: env('SITE_URL'), ext: '', fontDir: FONT_DIR });
+    await pooled(paths, 16, async (path) => {
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: SITE_BUCKET(),
+          Key: path,
+          Body: await readFile(join(PAGES_DIR, path)),
+          ContentType: path.endsWith('.jpg') ? 'image/jpeg' : 'text/html; charset=utf-8',
+          CacheControl: DATA_CACHE_CONTROL,
+        }),
+      );
+    });
+    await invalidate(['/run/*', '/race/*', '/year/*']);
+    console.log(`  published ${paths.length} link preview file(s)`);
+    return paths.length;
+  } catch (err) {
+    console.warn(`  ! link previews: ${(err as Error).message} — the map itself is published`);
+    return 0;
+  }
+}
+
+async function invalidate(paths: string[]): Promise<void> {
 
   // The filenames never change, so without this the edges keep serving
   // yesterday's map for up to the cache policy's TTL.
@@ -261,13 +335,12 @@ async function publish(): Promise<string[]> {
     new CreateInvalidationCommand({
       DistributionId: env('DISTRIBUTION_ID'),
       InvalidationBatch: {
-        CallerReference: `t1dmap-refresh-${Date.now()}`,
-        Paths: { Quantity: 1, Items: [`/${SITE_DATA_PREFIX}*`] },
+        CallerReference: `t1dmap-refresh-${Date.now()}-${paths.length}`,
+        Paths: { Quantity: paths.length, Items: paths },
       },
     }),
   );
-  console.log(`  invalidation ${res.Invalidation?.Id ?? '?'} for /${SITE_DATA_PREFIX}*`);
-  return files;
+  console.log(`  invalidation ${res.Invalidation?.Id ?? '?'} for ${paths.join(' ')}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -282,26 +355,29 @@ export async function handler() {
 
   const downloaded = await syncCorosRuns(knownLabelIds);
   const glucose = await syncGlucose();
+  const fuel = await syncFuel();
 
   const fitKeys = downloaded > 0 ? await listKeys(DATA_BUCKET(), FIT_PREFIX) : knownKeys;
-  await stageInputs(fitKeys.filter((k) => k.toLowerCase().endsWith('.fit')), glucose.csv);
+  await stageInputs(fitKeys.filter((k) => k.toLowerCase().endsWith('.fit')), glucose.csv, fuel);
 
   const stats = await buildData({
     config: {
       runs: [fitRuns({ dir: RUNS_DIR })],
       glucose: [csvGlucose({ file: CSV_PATH })],
+      treatments: [fileTreatments({ file: FUEL_PATH })],
       geocodeSpots: true,
     },
     outDir: OUT_DIR,
   });
 
   const files = await publish();
+  const pages = await publishPages();
   await rm(TMP, { recursive: true, force: true });
 
   const summary =
     `✓ refresh complete: ${stats.runCount} runs (+${downloaded} new), ${stats.totalMiles} mi, ` +
     `${glucose.total} glucose readings (+${glucose.added} new), avg ${stats.avgGlucose} mg/dL, ` +
-    `${stats.timeInRange}% in range, ${files.length} files published in ` +
+    `${stats.timeInRange}% in range, ${files.length} files and ${pages} link preview files published in ` +
     `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
   console.log(summary);
 

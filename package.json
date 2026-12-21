@@ -8,12 +8,17 @@
     "build:data": "tsx scripts/build.ts",
     "dev": "vite",
     "build": "vite build",
+    "build:pages": "tsx scripts/pages.ts",
     "preview": "vite preview"
   },
   "dependencies": {
+    "buffer": "^5.7.1",
     "maplibre-gl": "^4.7.1"
   },
   "devDependencies": {
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@napi-rs/canvas": "^1.2.1",
     "@types/geojson": "^7946.0.15",
     "@types/node": "^22.10.2",
     "csv-parse": "^5.6.0",
