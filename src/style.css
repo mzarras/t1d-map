@@ -19,7 +19,7 @@ h1, h2 { font: 600 30px/1 var(--cond); }
 .links { display: flex; gap: 6px; margin-top: 12px; }
 .rows { flex: 1; min-height: 0; margin: 0 20px 0 12px; cursor: pointer; }
 .key { display: flex; gap: 16px; padding: 12px 20px 8px; font-size: 13px; color: var(--soft); }
-.key i, #trendKey i { display: inline-block; width: 14px; height: 4px; margin-right: 6px; vertical-align: 3px; }
+.key i, #mapKey > span:not(.ramp) i { display: inline-block; width: 14px; height: 4px; margin-right: 6px; vertical-align: 3px; }
 .low { background: var(--low); } .ok { background: var(--ok); } .high { background: var(--high); }
 
 button, select, input[type='date'] { font: 500 14px/1.15 Barlow, sans-serif; color: var(--ink); background: var(--ground); border: 1px solid var(--line); border-radius: 4px; padding: 8px 11px; }
@@ -30,7 +30,7 @@ button[aria-pressed='true'], .primary { background: var(--ink); border-color: va
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-.mapwrap { grid-area: map; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.mapwrap { position: relative; grid-area: map; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
 .filters select { flex: 1 1 88px; min-width: 88px; max-width: 150px; padding-right: 4px; text-overflow: ellipsis; }
 #customDates { order: 1; }
@@ -40,8 +40,11 @@ button[aria-pressed='true'], .primary { background: var(--ink); border-color: va
 .stage { position: relative; flex: 1; min-height: 0; }
 #map { position: absolute; inset: 0; background: var(--land); }
 .colorby { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; background: var(--ground); border-radius: 4px; font-size: 14px; color: var(--soft); }
-#trendKey { padding-right: 8px; }
-#trendKey i { margin-left: 8px; }
+#mapKey { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; padding-right: 8px; font-size: 13px; }
+#mapKey b { font-weight: 400; }
+.ramp { display: flex; }
+.ramp i { width: 18px; height: 8px; }
+#clear { position: absolute; left: 12px; top: 12px; }
 .banner { position: fixed; z-index: 9; bottom: 20px; left: 50%; translate: -50%; width: max-content; max-width: calc(100vw - 32px); padding: 12px 16px; background: #4a1730; border-radius: 4px; cursor: pointer; }
 .fine { padding: 0 20px 14px; font-size: 13px; color: var(--soft); }
 .rows { position: relative; }
@@ -92,7 +95,7 @@ legend { padding: 0; margin-bottom: 8px; color: var(--soft); font-size: 14px; }
 
 /* Replay: the map takes the whole window, everything else steps aside. */
 .theatre { overflow: hidden; }
-.theatre .year, .theatre .trace, .theatre .filters, .theatre .colorby, .theatre .maplibregl-ctrl-top-right { display: none; }
+.theatre .year, .theatre .trace, .theatre .filters, .theatre .colorby, .theatre #clear, .theatre .maplibregl-ctrl-top-right { display: none; }
 .theatre .app { display: block; height: 100dvh; }
 .theatre .mapwrap { height: 100dvh; }
 .theatre #map { position: fixed; }
@@ -119,38 +122,56 @@ legend { padding: 0; margin-bottom: 8px; color: var(--soft); font-size: 14px; }
 .rp-read dl { display: flex; gap: 28px; }
 .rp-read dt { color: var(--soft); font-size: 14px; }
 .rp-read dd { font: 600 30px/1 var(--cond); font-variant-numeric: tabular-nums; min-width: 2.2em; }
-.rp-trace { height: 64px; margin: 16px 0 12px; cursor: ew-resize; touch-action: none; }
+.rp-trace { position: relative; height: 64px; margin: 16px 0 12px; cursor: ew-resize; touch-action: none; }
+.rp-trace::before { content: ''; position: absolute; inset: -14px -16px -10px; } /* easier to grab */
+.replay, .plot { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.plot { touch-action: pan-y; }
 .rp-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .rp-controls span { margin-left: 10px; color: var(--soft); font-size: 14px; }
 [data-rp='Play'] { min-width: 92px; }
 
 @media (max-width: 760px) {
-  .app { height: auto; grid-template: 54dvh 320px auto / minmax(0, 1fr); grid-template-areas: 'map' 'trace' 'year'; }
+  .app { height: auto; grid-template: 52dvh auto auto / minmax(0, 1fr); grid-template-areas: 'map' 'trace' 'year'; }
   .year { border: 0; border-top: 1px solid var(--line); }
   .rows { flex: none; height: var(--rows-h, 700px); }
   .filters { flex-wrap: nowrap; overflow-x: auto; padding: 10px 12px; scrollbar-width: none; }
   .filters > * { flex: none; }
   #customDates, #reset { order: 0; }
   .filters select { flex: none; width: 138px; max-width: none; }
-  .colorby { top: 12px; bottom: auto; padding: 0; background: none; }
+  .colorby { position: static; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--line); border-radius: 0; }
   .colorby label { display: none; }
-  .colorby #trendKey { display: none; }
+  .colorby select { flex: none; }
+  #mapKey { flex: 1; min-width: 0; gap: 2px 10px; padding: 0; line-height: 1.3; }
+  #mapKey > span:not(.ramp) i { width: 10px; margin-right: 5px; }
+  .ramp { order: -1; flex: 1 0 100%; margin: 2px 0; }
+  .ramp i { flex: 1; }
+  .ramp + b { margin-left: auto; }
+  #clear { top: auto; bottom: 12px; }
   #cardDialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; }
   .studio { grid-template: 44dvh minmax(0, 1fr) / minmax(0, 1fr); height: 100dvh; }
   .easel { padding: 12px; }
   #cardForm { padding: 16px; }
   .facts button { padding: 9px 12px; }
-  .bar { padding: 12px 16px 4px; }
-  .say { flex-basis: 100%; }
-  .plot { margin: 0 16px 8px 8px; }
+  /* Chart straight under the map, so both are in view while a finger is on it. */
+  .bar { display: contents; }
+  .say { flex: none; padding: 12px 16px 0; }
+  .plot { flex: none; height: 150px; margin: 6px 16px 8px 8px; }
+  #runActions { order: 1; padding: 4px 16px 16px; }
   button, select, input[type='date'] { padding: 11px 12px; }
   .replay > header, .replay > footer { padding-left: 16px; padding-right: 16px; }
   .replay h2 { font-size: 27px; }
   .rp-big b { font-size: 70px; }
   .rp-read dl { gap: 18px; width: 100%; justify-content: space-between; }
   .rp-read dd { font-size: 24px; }
-  .rp-controls { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .rp-controls > * { flex: none; }
+  /* Everything in reach: a strip that scrolls sideways hides half of it. */
+  .rp-controls { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .rp-controls > * { grid-column: span 2; min-width: 0 !important; padding: 11px 6px; }
+  .rp-controls [data-rp='Aerial'], .rp-controls [data-rp='Record'] { grid-column: span 3; }
+  .rp-controls [data-rp='Aerial'][hidden] + [data-rp='Record'] { grid-column: span 6; }
+  .rp-controls span { grid-column: span 6; margin: 0; padding: 0; }
+  .rp-controls span:empty { display: none; }
+  body > .replay > footer { pointer-events: auto; touch-action: none; } /* a near miss shouldn't swing the camera */
+  body > .replay .rp-read dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; }
   .theatre .maplibregl-ctrl-bottom-right { top: 92px; }
 }
 

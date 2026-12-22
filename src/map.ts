@@ -4,7 +4,7 @@ import type * as GeoJSON from 'geojson';
 import { INK, ZONE, slopes, zone, type Run } from './data';
 
 export type ColorBy = 'glucose' | 'trend' | 'often';
-const RISE = ['#3f8fd6', '#7fb4dc', '#8b9a9d', '#d9a04a', '#e2703a'];
+export const RISE = ['#3f8fd6', '#7fb4dc', '#8b9a9d', '#d9a04a', '#e2703a'];
 export const trendColor = (s: number | null) => (s == null ? INK.none : s < -2 ? RISE[0] : s < -0.6 ? RISE[1] : s <= 0.6 ? RISE[2] : s <= 2 ? RISE[3] : RISE[4]);
 
 export const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -18,6 +18,8 @@ export interface MapView {
   setRuns(runs: Run[], by: ColorBy): void;
   show(ids: number[], focus: number | null): void;
   frame(runs: Run[], ms?: number): void;
+  /** Mark one place, such as the point being read off the chart. */
+  spot(at: [number, number] | null, color?: string): void;
 }
 
 export function createMap(container: string | HTMLElement, bare = false): MapView {
@@ -29,7 +31,7 @@ export function createMap(container: string | HTMLElement, bare = false): MapVie
     // No WebGL. Everything but the map still works, so hand back one that never becomes ready.
     broken = "This browser can't draw the map. The runs and charts still work.";
     const nothing = () => {};
-    return { map: null, whenReady: nothing, whenBroken: (f: (why: string) => void) => f(broken!), setRuns: nothing, show: nothing, frame: nothing };
+    return { map: null, whenReady: nothing, whenBroken: (f: (why: string) => void) => f(broken!), setRuns: nothing, show: nothing, frame: nothing, spot: nothing };
   }
   if (!bare) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
   if (!bare && import.meta.env.DEV) (window as unknown as { __map: maplibregl.Map }).__map = map;
@@ -52,6 +54,9 @@ export function createMap(container: string | HTMLElement, bare = false): MapVie
     map.addLayer({ id: 'runs', type: 'line', source: 'runs', layout: { ...round, 'line-sort-key': ['get', 's'] }, paint: { 'line-color': ['get', 'c'], 'line-opacity': 0.75, 'line-width': width(0) } });
     map.addLayer({ id: 'focus-case', type: 'line', source: 'runs', filter: none, layout: round, paint: { 'line-color': INK.ground, 'line-width': width(6) } });
     map.addLayer({ id: 'focus', type: 'line', source: 'runs', filter: none, layout: round, paint: { 'line-color': ['get', 'c'], 'line-width': width(1) } });
+    map.addSource('spot', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'spot', type: 'circle', source: 'spot', paint: { 'circle-radius': 8, 'circle-color': ['get', 'c'], 'circle-stroke-width': 3, 'circle-stroke-color': INK.ink } });
+    if (!bare) foldCredits(map);
     ready = true; broken = null;
     pending.forEach((f) => f());
     pending = [];
@@ -81,9 +86,20 @@ export function createMap(container: string | HTMLElement, bare = false): MapVie
     },
     frame(runs: Run[], ms = 900) {
       const b = boundsOf(runs);
-      if (!b.isEmpty()) map.fitBounds(b, { padding: 48, maxZoom: 15.5, duration: calm ? 0 : ms });
+      if (!b.isEmpty()) map.fitBounds(b, { padding: innerWidth <= 760 ? { top: 28, bottom: 66, left: 28, right: 52 } : { top: 52, bottom: 72, left: 48, right: 56 }, maxZoom: 15.5, duration: calm ? 0 : ms });
+    },
+    spot(at: [number, number] | null, color: string = INK.ink) {
+      whenReady(() => (map.getSource('spot') as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features: at ? [{ type: 'Feature', properties: { c: color }, geometry: { type: 'Point', coordinates: at } }] : [] }));
     },
   };
+}
+
+/** On a phone the credits cover a lot of map: show them for a few seconds, then leave the (i) button. */
+export function foldCredits(map: maplibregl.Map) {
+  if (innerWidth > 760) return;
+  const el = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+  el?.classList.add('maplibregl-compact-show'); el?.setAttribute('open', '');
+  setTimeout(() => { el?.classList.remove('maplibregl-compact-show'); el?.removeAttribute('open'); }, 5000);
 }
 
 export function boundsOf(runs: Run[]): maplibregl.LngLatBounds {

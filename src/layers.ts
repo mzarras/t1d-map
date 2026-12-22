@@ -9,7 +9,7 @@ const app = document.querySelector<HTMLElement>('main.app')!;
 const VIEWS: [id: string, close: string][] = [['racePageView', '[data-do="close"]'], ['replay', '[data-rp="Close"]'], ['recap', '#recapClose'], ['duel', '#duelClose']];
 
 const openViews = () => VIEWS.filter(([id]) => !el(id).hidden);
-const dialog = () => document.querySelector<HTMLDialogElement>('dialog[open]');
+const dialog = () => [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1);
 export const covered = () => openViews().length > 0;
 
 const lastFocus = new Map<HTMLElement, HTMLElement>();

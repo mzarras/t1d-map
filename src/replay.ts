@@ -1,8 +1,9 @@
 /** Run replay: a directed flight along the glucose wall. */
 import maplibregl from 'maplibre-gl';
 import { Ribbon, metres } from './ribbon';
-import { INK, clock, day, longTime, mmss, saveBlob, valueAt, zone, type Run } from './data';
-import { boundsOf, calm } from './map';
+import { INK, clock, day, longTime, mmss, valueAt, zone, type Run } from './data';
+import { save } from './save';
+import { boundsOf, calm, foldCredits } from './map';
 import { videoType } from './film';
 
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -69,6 +70,7 @@ export class Replay {
   private back!: { center: maplibregl.LngLat; zoom: number };
   private hidden: string[] = [];
   private aerial = false;
+  private held = false; private lift = 0; private liftAt = -1; private strip: { key: string; dim: HTMLCanvasElement; lit: HTMLCanvasElement } | null = null;
   private rec: { media: MediaRecorder; ctx: CanvasRenderingContext2D; chunks: Blob[]; keep: boolean } | null = null;
   private onClose: () => void = () => {};
   open = false;
@@ -88,11 +90,14 @@ export class Replay {
     const to = (e: PointerEvent) => {
       const b = scrub.getBoundingClientRect();
       const k = clamp((e.clientX - b.left) / b.width) * this.run.track.mi.at(-1)!;
-      const i = this.run.track.mi.findIndex((m) => m >= k);
-      this.seekPoint(i < 0 ? this.g.length - 1 : i);
+      const { mi } = this.run.track; const i = mi.findIndex((m) => m >= k);
+      this.seekPoint(i < 1 ? (i < 0 ? mi.length - 1 : 0) : i - 1 + (k - mi[i - 1]) / Math.max(1e-6, mi[i] - mi[i - 1]));
     };
-    scrub.onpointerdown = (e) => { scrub.setPointerCapture(e.pointerId); this.pause(); to(e); };
-    scrub.onpointermove = (e) => { if (e.buttons) to(e); };
+    // Dragging holds the replay; letting go carries on from there if it was playing.
+    let resume = false;
+    scrub.onpointerdown = (e) => { scrub.setPointerCapture(e.pointerId); resume = this.playing; this.held = true; this.pause(); to(e); };
+    scrub.onpointermove = (e) => { if (this.held) to(e); };
+    scrub.onpointerup = scrub.onpointercancel = () => { if (!this.held) return; this.held = false; if (resume) this.play(); else this.draw(); };
     scrub.onkeydown = (e) => {
       const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
       if (d) { e.preventDefault(); this.pause(); this.seekPoint(clamp(this.f + d * 8, 0, this.g.length - 1)); }
@@ -141,8 +146,11 @@ export class Replay {
     const n = t.lng.length;
     this.lng = fill(t.lng, 0); this.lat = fill(t.lat, 0); this.g = fill(t.g, 110);
 
-    // The camera follows a softened path, or every GPS wobble shakes the picture.
     const avg = (a: number[], w: number) => { const c = [0]; a.forEach((v, i) => c.push(c[i] + v)); return a.map((_, i) => { const lo = Math.max(0, i - w); const hi = Math.min(n, i + w + 1); return (c[hi] - c[lo]) / (hi - lo); }); };
+    // GPS points are ~25 m apart and wobble more than that between tall buildings; joined up raw, the
+    // runner twitches several times a second. Ease the path here only: distance and the flat map keep the record.
+    for (let k = 0; k < 2; k++) { this.lng = avg(this.lng, 1); this.lat = avg(this.lat, 1); }
+    // The camera's own path is softer still.
     this.camLng = avg(this.lng, 8); this.camLat = avg(this.lat, 8);
     const cos = Math.cos((this.lat[0] * Math.PI) / 180);
     const dir = this.camLng.map((_, i) => {
@@ -167,6 +175,10 @@ export class Replay {
     this.root.hidden = false;
     this.$('Title').textContent = title;
     this.$('Sub').textContent = [day(run, { weekday: 'long', month: 'long', day: 'numeric' }), `${run.miles.toFixed(1)} mi in ${longTime(run.minutes)}`, clock(run.hour), run.tempF == null ? '' : `${run.tempF}°F`].filter(Boolean).join(', ');
+    // Three pixels per point is more than a moving picture needs, and costs phones their frame rate.
+    map.setPixelRatio(Math.min(devicePixelRatio, 2));
+    map.setCenterClampedToGround(false);
+    this.held = false; this.liftAt = -1; this.strip = null;
     map.resize();
     map.stop();
 
@@ -197,6 +209,7 @@ export class Replay {
     this.T = 0; this.settled = 0; this.skyAt = -1;
     this.draw();
     if (this.hosted) return;
+    foldCredits(map);
     this.play();
     this.$('Play').focus({ preventScroll: true });
   }
@@ -217,8 +230,10 @@ export class Replay {
     map.getContainer().style.background = '';
     if (!this.hosted) document.body.classList.remove('theatre');
     this.root.hidden = true;
+    map.setPixelRatio(devicePixelRatio);
     map.resize();
-    map.jumpTo({ ...this.back, pitch: 0, bearing: 0 });
+    map.jumpTo({ ...this.back, pitch: 0, bearing: 0, elevation: 0 });
+    map.setCenterClampedToGround(true);
     this.onClose();
   }
 
@@ -331,7 +346,7 @@ export class Replay {
   }
   set whole(on: boolean) { this.view = on ? 'overview' : 'chase'; }
 
-  seekPoint(i: number) { this.T = INTRO + this.cum[Math.round(i)]; this.draw(); this.buttons(); }
+  seekPoint(i: number) { this.T = INTRO + valueAt(this.cum, i); this.draw(); this.buttons(); }
 
   /** Everything on screen is a function of T, so scrubbing and recording can't drift. */
   draw() {
@@ -350,7 +365,14 @@ export class Replay {
     const chase = { center: [at(this.camLng), at(this.camLat)], zoom: (this.root.clientWidth < 760 ? 14.9 : 15.5), pitch: 64, bearing: head + 48 + 16 * Math.sin((this.f / this.g.length) * Math.PI * 5) };
     const wide = { ...this.overview, pitch: 54, bearing: this.overview.bearing + this.T * 0.6 };
     const c = this.view === 'overview' ? 0 : smooth(this.T / INTRO) * (1 - smooth((this.T - INTRO - this.D) / (OUTRO * 0.8)));
+    // Ride at a softened ground level. Left alone, the camera bobs with every bump and shakes the runner.
+    const { ground } = this.ribbon; let sum = 0; let count = 0;
+    for (let q = Math.max(0, k - 40); q <= Math.min(ground.length - 1, k + 40); q++) { const w = 41 - Math.abs(q - this.f); if (w > 0) { sum += ground[q] * w; count += w; } }
+    const want = sum / count;
+    this.lift = this.liftAt < 0 || Math.abs(this.f - this.liftAt) > 12 ? want : this.lift + (want - this.lift) * 0.06;
+    this.liftAt = this.f;
     map.jumpTo({
+      elevation: this.lift,
       center: [lerp(wide.center[0], chase.center[0], c), lerp(wide.center[1], chase.center[1], c)],
       zoom: lerp(wide.zoom, chase.zoom, c) + this.look.zoom,
       pitch: clamp(lerp(wide.pitch, chase.pitch, c) + this.look.pitch, 0, 78),
@@ -407,16 +429,28 @@ export class Replay {
     const X = (i: number) => x0 + (t.mi[i] / total) * w; const Y = (v: number) => y0 + (1 - (v - 40) / (top - 40)) * h;
     x.fillStyle = 'rgba(59,143,106,.22)'; x.fillRect(x0, Y(180), w, Y(70) - Y(180));
     x.lineWidth = 2.5 * s; x.lineCap = 'round';
-    for (let i = 1; i < this.g.length; i++) {
-      if (t.g[i] == null) continue;
-      x.globalAlpha = i <= this.f ? 1 : 0.35;
-      x.strokeStyle = zone(t.g[i]); x.beginPath(); x.moveTo(X(i - 1), Y(this.g[i - 1])); x.lineTo(X(i), Y(this.g[i])); x.stroke();
+    // The line itself never changes, so stroke it once and only move where dim turns to lit.
+    const d = x.getTransform().a; const key = [w, h, s, d].join(); const m0 = 8 * s;
+    if (this.strip?.key !== key) {
+      const paint = (alpha: number) => {
+        const c = document.createElement('canvas'); c.width = Math.ceil((w + 2 * m0) * d); c.height = Math.ceil((h + 2 * m0) * d);
+        const p = c.getContext('2d')!; p.setTransform(d, 0, 0, d, (m0 - x0) * d, (m0 - y0) * d); p.lineWidth = 2.5 * s; p.lineCap = 'round';
+        for (let i = 1; i < this.g.length; i++) {
+          if (t.g[i] == null) continue;
+          p.strokeStyle = zone(t.g[i]); p.beginPath(); p.moveTo(X(i - 1), Y(this.g[i - 1])); p.lineTo(X(i), Y(this.g[i])); p.stroke();
+        }
+        if (alpha === 1) return c;
+        const faint = document.createElement('canvas'); faint.width = c.width; faint.height = c.height;
+        const q = faint.getContext('2d')!; q.globalAlpha = alpha; q.drawImage(c, 0, 0); return faint;
+      };
+      this.strip = { key, dim: paint(0.35), lit: paint(1) };
     }
-    x.globalAlpha = 1;
+    const hx = x0 + (valueAt(t.mi, this.f) / total) * w; const W = w + 2 * m0; const H = h + 2 * m0; const cut = hx - x0 + m0;
+    x.save(); x.beginPath(); x.rect(hx, y0 - m0, W - cut, H); x.clip(); x.drawImage(this.strip.dim, x0 - m0, y0 - m0, this.strip.dim.width / d, this.strip.dim.height / d); x.restore();
+    x.save(); x.beginPath(); x.rect(x0 - m0, y0 - m0, cut, H); x.clip(); x.drawImage(this.strip.lit, x0 - m0, y0 - m0, this.strip.lit.width / d, this.strip.lit.height / d); x.restore();
     for (const m of this.moments) { x.fillStyle = m.color; x.fillRect(X(m.i) - s, y0 + h - 6 * s, 2 * s, 6 * s); }
-    const k = Math.round(this.f);
     x.fillStyle = INK.ink; x.strokeStyle = INK.ground; x.lineWidth = 3 * s;
-    x.beginPath(); x.arc(X(k), Y(this.g[k]), 6 * s, 0, 7); x.fill(); x.stroke();
+    x.beginPath(); x.arc(hx, Y(valueAt(this.g, this.f)), (this.held ? 10 : 7) * s, 0, 7); x.fill(); x.stroke();
   }
 
   /** Runs inside the map's own frame, so labels can't lag the scene by one. */
@@ -431,7 +465,7 @@ export class Replay {
     const seen = this.run.track.lng[k] != null;
     const running = this.T > INTRO * 0.6;
     const dot = this.$('Dot');
-    put(dot, this.ribbon.project(this.f, metres(this.g[k])), seen && running);
+    put(dot, this.ribbon.project(this.f, metres(valueAt(this.g, this.f))), seen && running);
     dot.style.setProperty('--beat', String(1 + 0.5 * Math.exp(-(this.beat % 1) * 5)));
     dot.style.setProperty('--c', zone(this.reading()));
 
@@ -477,8 +511,8 @@ export class Replay {
     media.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
       if (!rec.keep) return;
-      saveBlob(new Blob(rec.chunks, { type: type.split(';')[0] }), name);
-      this.$('Note').textContent = `Saved ${name}`;
+      this.$('Note').textContent = '';
+      void save(new Blob(rec.chunks, { type: type.split(';')[0] }), name).then((s) => { this.$('Note').textContent = s; });
     };
     this.$('Note').textContent = 'Recording. Keep this tab open until the run finishes.';
     this.T = 0; this.draw(); media.start(1000); this.play();
@@ -487,7 +521,7 @@ export class Replay {
   private finishRecording(keep: boolean) {
     const rec = this.rec;
     if (!rec) return;
-    this.rec = null; rec.keep = keep; rec.media.stop(); this.buttons();
+    this.rec = null; rec.keep = keep; rec.media.stop(); this.pause(); this.buttons();
   }
 
   private compose() {
@@ -503,7 +537,7 @@ export class Replay {
       x.fillStyle = c; x.strokeStyle = INK.ink; x.lineWidth = r / 3;
       x.beginPath(); x.arc(ox + p.x * css, oy + p.y * css, r, 0, 7); x.fill(); x.stroke();
     };
-    if (t.lng[k] != null && this.T > INTRO * 0.6) spot(this.ribbon.project(this.f, metres(this.g[k])), 13, zone(g));
+    if (t.lng[k] != null && this.T > INTRO * 0.6) spot(this.ribbon.project(this.f, metres(valueAt(this.g, this.f))), 13, zone(g));
     const shade = (y: number, h: number, from: number, to: number) => { const q = x.createLinearGradient(0, y, 0, y + h); q.addColorStop(0, `rgba(16,25,30,${from})`); q.addColorStop(1, `rgba(16,25,30,${to})`); x.fillStyle = q; x.fillRect(0, y, W, h); };
     shade(0, 260, 0.85, 0); shade(H - 480, 480, 0, 0.95);
     x.fillStyle = INK.ink; x.textBaseline = 'alphabetic';

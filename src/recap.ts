@@ -1,6 +1,7 @@
 /** Year in review: a handful of cards that play themselves, like a story. */
-import { day, hms, mean, saveBlob, titleOf, type Dataset, type Run } from './data';
+import { day, hms, mean, titleOf, type Dataset, type Run } from './data';
 import { film, videoType } from './film';
+import { save } from './save';
 import { factsFor, paint, ready, type Card, type Fact } from './share';
 import { calm } from './map';
 
@@ -109,7 +110,8 @@ $('recapNext').onclick = () => step(1);
 $('recapBack').onclick = () => step(-1);
 $('recapPause').onclick = () => { playing = !playing; if (playing && t >= STAY) show(at === slides.length - 1 ? 0 : at); label(); };
 $('recapOpenRun').onclick = () => { const r = slides[at].run!; close(); act.open(r); };
-$('recapSave').onclick = () => { drawSlide(at, STAY); canvas.toBlob((b) => { const f = `t1dmap-${year}-${at + 1}.png`; saveBlob(b!, f); $('recapNote').textContent = `Saved ${f}`; }, 'image/png'); };
+const note = (s: string) => { $('recapNote').textContent = s; };
+$('recapSave').onclick = () => { playing = false; label(); drawSlide(at, STAY); canvas.toBlob((b) => { void save(b!, `t1dmap-${year}-${at + 1}.png`).then(note); }, 'image/png'); };
 $('recapLink').onclick = async () => { const l = act.link(year)!; try { await navigator.clipboard.writeText(l); $('recapNote').textContent = 'Link copied'; } catch { $('recapNote').textContent = l; } };
 $('recapVideo').onclick = () => {
   if (stopFilm) { stopFilm(); return; }
@@ -122,7 +124,7 @@ $('recapVideo').onclick = () => {
     stopFilm = null; locked.forEach((b) => { b.disabled = false; }); $('recapVideo').textContent = 'Save as video'; playing = false; label();
     if ($('recap').hidden) return;
     show(at); t = STAY; draw(); run();
-    if (v) { const f = `t1dmap-${year}.${v.ext}`; saveBlob(v.blob, f); $('recapNote').textContent = `Saved ${f}`; }
+    note(''); if (v) void save(v.blob, `t1dmap-${year}.${v.ext}`).then(note);
   });
 };
 // Tap the left third to go back, anywhere else to go on; or swipe.

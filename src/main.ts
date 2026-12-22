@@ -5,8 +5,8 @@ import '@fontsource/barlow/latin-600.css';
 import '@fontsource/barlow-condensed/latin-500.css';
 import '@fontsource/barlow-condensed/latin-600.css';
 import './style.css';
-import { INK, NO_FILTERS, RANGES, clock, dateSpan, day, loadSite, longTime, matches, median, mmss, titleOf as nameOf, ROOT, zone, type Dataset, type Filters, type Run } from './data';
-import { calm, createMap, mapped, type ColorBy } from './map';
+import { INK, NO_FILTERS, RANGES, clock, dateSpan, day, loadSite, longTime, matches, median, mmss, slopes, titleOf as nameOf, ROOT, zone, type Dataset, type Filters, type Run } from './data';
+import { RISE, calm, createMap, mapped, trendColor, type ColorBy } from './map';
 import { covered, guard, watchLayers } from './layers';
 import type { Replay } from './replay';
 
@@ -161,10 +161,11 @@ function drawTrace() {
   for (let m = step; m <= max; m += step) g.fillText(m === step ? `mile ${m}` : String(m), X(m), h - 8);
   g.textAlign = 'left'; g.lineJoin = 'round'; g.lineCap = 'round';
   const path = (r: Run, width: number, flat?: string) => {
+    const rise = !flat && f && by === 'trend' ? slopes(r).map(trendColor) : null; // one run's line matches the map
     const { mi, g: v } = r.track; let c = ''; g.lineWidth = width; g.beginPath();
     for (let k = 1; k < mi.length; k++) {
       if (v[k] == null || v[k - 1] == null) { c = ''; continue; }
-      const next = flat ?? zone(v[k]);
+      const next = flat ?? rise?.[k] ?? zone(v[k]);
       if (next !== c) { g.stroke(); g.beginPath(); g.strokeStyle = c = next; g.moveTo(X(mi[k - 1]), Y(v[k - 1]!)); }
       g.lineTo(X(mi[k]), Y(v[k]!));
     }
@@ -188,7 +189,8 @@ function drawTrace() {
 
 function say() {
   const f = focus();
-  $('runActions').hidden = !picked;
+  $('runActions').hidden = $('clear').hidden = !picked;
+  if (!site) { $('headline').textContent = $('detail').textContent = ''; return; } // still loading
   $('rowNow').textContent = f ? `${day(f, { weekday: 'long', month: 'long', day: 'numeric' })}, ${f.miles.toFixed(1)} miles, run ${shown.indexOf(f) + 1} of ${shown.length}` : '';
   if (f) rows.setAttribute('aria-activedescendant', 'rowNow'); else rows.removeAttribute('aria-activedescendant');
   if (f) {
@@ -226,8 +228,17 @@ function draw() {
 
 function hover(r: Run | null) { if (!picked && hovered !== r && !replay?.open) { hovered = r; draw(); } }
 
+/** Read one point off the chart, and show where on the map it was. */
+function readAt(i: number | null) {
+  if (i == null && scrub == null) return;
+  // The reading is shorter than the summary it replaces; hold the space so the chart doesn't jump under a finger.
+  const d = $('detail'); d.style.minHeight = i == null ? '' : d.style.minHeight || `${d.offsetHeight}px`;
+  scrub = i; const t = picked?.track;
+  view.spot(i != null && t?.lng[i] != null ? [t.lng[i]!, t.lat[i]!] : null, t && i != null ? (by === 'trend' ? trendColor(slopes(picked!)[i]) : zone(t.g[i])) : undefined);
+}
+
 function pick(r: Run | null, move = true) {
-  reveal = Infinity; picked = r; hovered = null; scrub = null;
+  reveal = Infinity; picked = r; hovered = null; readAt(null);
   if (r) guard();
   address(r ? `run/${r.slug}` : '');
   if (r) {
@@ -250,7 +261,7 @@ async function openReplay() {
   view.whenReady(() => {
     waiting = false; clearTimeout(slow); if ($('banner').textContent === 'Loading the map…') banner('');
     if (picked !== run) return;
-    scrollTo(0, 0); replay!.start(run, others, titleOf(run), () => { draw(); $('replayBtn').focus(); });
+    readAt(null); scrollTo(0, 0); replay!.start(run, others, titleOf(run), () => { draw(); $('replayBtn').focus(); });
   });
   if (import.meta.env.DEV) (window as unknown as { __replay: Replay }).__replay = replay;
 }
@@ -259,6 +270,14 @@ function setData(d: Dataset) {
   data = d; filters = { ...NO_FILTERS }; picked = hovered = null;
   $('racesOpen').hidden = !d.runs.some((r) => r.race);
   buildFilters(); view.setRuns(d.runs, by); apply();
+}
+
+/** What the map's colours mean right now. */
+function mapKey() {
+  const bar = (colors: string[]) => `<span class="ramp">${colors.map((c) => `<i style="background:${c}"></i>`).join('')}</span>`;
+  $('mapKey').innerHTML = by === 'trend' ? `<b>Falling fast</b>${bar(RISE)}<b>Rising fast</b>`
+    : by === 'often' ? `<b>Once</b>${bar([0.14, 0.3, 0.5, 0.75, 1].map((a) => `rgba(233,239,236,${a})`))}<b>Often</b>`
+      : '<span><i class="low"></i>Under 70</span><span><i class="ok"></i>70 to 180</span><span><i class="high"></i>Over 180</span>';
 }
 
 // ----------------------------------------------------------------- wiring
@@ -279,13 +298,13 @@ rows.onkeydown = (e) => {
 };
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && picked && !replay?.open && !covered() && !document.querySelector('dialog[open]')) pick(null); });
 
-$('plot').onpointermove = (e) => {
+$('plot').onpointermove = $('plot').onpointerdown = (e) => {
   if (!picked) return;
   const b = $('plot').getBoundingClientRect(); const m = ((e.clientX - b.left - GUT) / (axis.w - GUT - 8)) * axis.max;
   const i = picked.track.mi.findIndex((v) => v >= m);
-  scrub = i < 0 ? picked.track.mi.length - 1 : i; drawTrace(); say();
+  readAt(i < 0 ? picked.track.mi.length - 1 : i); drawTrace(); say();
 };
-$('plot').onpointerleave = () => { scrub = null; if (picked) { drawTrace(); say(); } };
+$('plot').onpointerleave = (e) => { if (e.pointerType !== 'mouse') return; readAt(null); if (picked) { drawTrace(); say(); } };
 
 if (map) view.whenReady(() => {
   const run = (e: { features?: { properties: Record<string, unknown> }[] }) => data.runs[Number(e.features?.[0].properties.i)] ?? null;
@@ -300,19 +319,20 @@ if (map) view.whenReady(() => {
   map.on('mouseout', () => hover(null));
   map.on('click', (e) => {
     if (replay?.open) return;
-    const hit = hovered ?? data.runs[map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: ['runs', 'others'] })[0]?.properties.i];
-    if (hit) pick(hit);
+    const hit = hovered ?? data.runs[map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: ['focus', 'runs', 'others'] })[0]?.properties.i];
+    if (hit !== picked) pick(hit ?? null); // tapping empty map goes back to every run
   });
 });
 map?.on('error', (e) => console.warn(e.error?.message ?? e));
 
-$('clear').onclick = () => pick(null);
+$('clear').onclick = () => { pick(null); rows.focus({ preventScroll: true }); };
 $('replayBtn').onclick = () => void openReplay();
 $('compare').onclick = () => { filters = { ...NO_FILTERS, route: String(picked!.route) }; apply(true); };
 $('filters').onsubmit = (e) => e.preventDefault();
 $<HTMLSelectElement>('colorby').onchange = (e) => {
-  by = (e.target as HTMLSelectElement).value as ColorBy; $('trendKey').hidden = by !== 'trend'; view.setRuns(data.runs, by);
+  by = (e.target as HTMLSelectElement).value as ColorBy; view.setRuns(data.runs, by); mapKey(); draw();
 };
+mapKey();
 
 document.querySelectorAll<HTMLButtonElement>('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog')!.close(); });
 const share = (r: Run) => void studio().then((m) => m.openStudio({ runs: [r], single: true, title: titleOf(r), name: r.slug, link: linkTo(r.race ? `race/${r.race}` : `run/${r.slug}`) }));

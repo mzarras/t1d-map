@@ -57,6 +57,7 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
   /** Exaggerates the wall when seen from far off, where true size would vanish. */
   scale = 1;
 
+  private soil: Float32Array; // as sampled; `ground` is this, eased
   private gl!: WebGL2RenderingContext;
   private prog!: WebGLProgram;
   private vao!: WebGLVertexArrayObject;
@@ -72,7 +73,9 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
     this.perMetre = this.origin.meterInMercatorCoordinateUnits();
     // Until terrain tiles arrive, trust the watch's altimeter.
     let last = run.track.alt.find((a) => a != null) ?? 0;
-    this.ground = Float32Array.from(run.track.alt, (a) => (last = a ?? last));
+    this.soil = Float32Array.from(run.track.alt, (a) => (last = a ?? last));
+    this.ground = Float32Array.from(this.soil);
+    this.ease(0, this.soil.length);
   }
 
   onAdd(_: maplibregl.Map, gl0: WebGLRenderingContext | WebGL2RenderingContext) {
@@ -124,9 +127,19 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
   settle(a = 0, b = this.ground.length) {
     for (let i = Math.max(0, a); i < Math.min(b, this.ground.length); i++) {
       const q = this.map.queryTerrainElevation([this.path.lng[i], this.path.lat[i]]);
-      if (q != null && Math.abs(q) > 0.01) this.ground[i] = q; // exactly 0 = tile not loaded yet
+      if (q != null && Math.abs(q) > 0.01) this.soil[i] = q; // exactly 0 = tile not loaded yet
     }
+    this.ease(a - 4, b + 4);
     this.dirty = true;
+  }
+
+  private ease(a: number, b: number) {
+    const n = this.soil.length;
+    for (let i = Math.max(0, a); i < Math.min(b, n); i++) {
+      let sum = 0; let w = 0;
+      for (let q = Math.max(0, i - 4); q <= Math.min(n - 1, i + 4); q++) { const k = 5 - Math.abs(q - i); sum += this.soil[q] * k; w += k; }
+      this.ground[i] = sum / w;
+    }
   }
 
   render(gl0: WebGLRenderingContext | WebGL2RenderingContext, args: maplibregl.CustomRenderMethodInput) {

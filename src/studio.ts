@@ -1,6 +1,7 @@
 /** The share card dialog: pick a design, make it yours, save a picture or a short video. */
 import { RUN_STYLES, SIZES, YEAR_STYLES, factsFor, paint, ready, type Back, type Card, type Size, type Style } from './share';
-import { saveBlob, type Run } from './data';
+import { type Run } from './data';
+import { save, toPhotos } from './save';
 import { film, videoType } from './film';
 import { mapped } from './map';
 
@@ -58,7 +59,7 @@ export async function openStudio(o: { runs: Run[]; single: boolean; title: strin
   kind = o.single ? 'run' : 'year'; name = o.name;
   Object.assign(card, { runs: o.runs, title: o.title, style: kept[kind].style, yaw: null, p: 1, spin: 0 });
   $<HTMLInputElement>('cardTitle').value = o.title;
-  $('cardShare').hidden = !navigator.canShare?.({ files: [new File([], 'a.png', { type: 'image/png' })] });
+  $('cardShare').hidden = toPhotos || !navigator.canShare?.({ files: [new File([], 'a.png', { type: 'image/png' })] });
   if (o.single && !mapped(o.runs[0]) && (card.style === 'wall' || card.style === 'route')) card.style = 'ring';
   refresh(); dialog.showModal(); $('cardForm').scrollTop = 0;
 }
@@ -92,17 +93,17 @@ canvas.onkeydown = (e) => {
 };
 
 const png = () => new Promise<Blob>((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error('empty'))), 'image/png'));
-$('cardSave').onclick = async () => { saveBlob(await png(), fileName('png')); note(`Saved ${fileName('png')}`); };
+$('cardSave').onclick = async () => { note(await save(await png(), fileName('png'))); };
 $('cardCopy').onclick = async () => {
   try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': png() })]); note('Copied'); }
-  catch { note("This browser wouldn't copy the image. Download it instead."); }
+  catch { note("This browser wouldn't copy the image. Save it instead."); }
 };
 $('cardLink').onclick = async () => {
   try { await navigator.clipboard.writeText(link!); note('Link copied'); } catch { note(link!); }
 };
 $('cardShare').onclick = async () => {
   try { await navigator.share({ files: [new File([await png()], fileName('png'), { type: 'image/png' })] }); }
-  catch (e) { if ((e as Error).name !== 'AbortError') note("Sharing didn't work here. Download the image instead."); }
+  catch (e) { if ((e as Error).name !== 'AbortError') note("Sharing didn't work here. Save the image instead."); }
 };
 
 $('cardVideo').onclick = () => {
@@ -114,8 +115,8 @@ $('cardVideo').onclick = () => {
   stop = take.stop;
   void take.done.then((v) => {
     locked.forEach((q) => { q.disabled = false; });
-    $('cardVideo').textContent = 'Download video'; stop = null; card.p = 1; card.spin = 0; draw();
-    if (v) { saveBlob(v.blob, fileName(v.ext)); note(`Saved ${fileName(v.ext)}`); } else note('');
+    $('cardVideo').textContent = 'Save video'; stop = null; card.p = 1; card.spin = 0; draw();
+    note(''); if (v) void save(v.blob, fileName(v.ext)).then(note);
   });
 };
 dialog.addEventListener('close', () => stop?.());
