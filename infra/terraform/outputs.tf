@@ -1,5 +1,5 @@
 output "site_bucket_name" {
-  description = "Private S3 bucket backing the site (served only via CloudFront OAC). Deploy target for `aws s3 sync dist/`."
+  description = "Private S3 bucket backing the site (served only via CloudFront OAC). Deploy target for `aws s3 sync dist/`. With --delete, exclude run/*, race/* and year/*: the refresh Lambda writes those."
   value       = aws_s3_bucket.site.bucket
 }
 

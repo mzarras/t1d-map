@@ -7,14 +7,21 @@ who run.
 
 Live at **[t1dmap.com](https://t1dmap.com)**.
 
-Three views:
-
-- **Routes** — every run as a GPS trace, colored along its length by glucose
-  (green in range → gold/orange high → coral/crimson low).
-- **Heatmap** — a running-frequency map: which roads you run most.
-- **Glucose effect** — roads colored by your glucose **trend** (where it tends to
-  fall vs. rise) or **average level**, with a hover inspector (avg glucose, # of
-  runs through a spot, typical mile-into-run) and ranked **best/worst spot** cards.
+- **Your year at a glance**: every run is one line, as long as its distance, colored by
+  blood sugar. Click one to open it.
+- **3D replay**: blood sugar becomes a wall standing on the route. It towers when you're
+  high and sinks to the street when you're low, over real buildings and terrain, lit by
+  where the sun was. It saves as a silent video.
+- **Filters**: dates, place, repeated route, starting glucose, time of day, temperature,
+  pace and distance. Every number, the map and the chart follow them.
+- **Share cards**: eight designs for one run or everything you've filtered to, over a dark,
+  light, transparent or photo background, saved as an image or a short silent video.
+- **Race pages**: marathons get their own page, with mile splits, fuel, pace, heart rate
+  and elevation under the blood sugar trace.
+- **Race two runs**: any two runs side by side in 3D on one clock, with the time gap.
+- **Year in review**: a story-style recap that also saves as images or a silent video.
+- **Link previews**: every run, race and year has its own address, title and picture.
+- **Try your own**: visitors can open their own run and CGM files, read in their browser.
 
 > **Your data stays on your machine.** The site is fully static: a local build step
 > reads your files, joins glucose to GPS by timestamp, and writes plain GeoJSON.
@@ -43,6 +50,8 @@ in `mapsite.config.ts` — combine as many as you like.
 | `nightscoutGlucose({ url, token? })` | glucose | A [Nightscout](https://nightscout.github.io) site |
 | `csvGlucose({ file })` | glucose | Dexcom Clarity / LibreView / Glooko CSV export (auto-detected) |
 | `appleHealthGlucose({ file })` | glucose | Apple Health export `export.xml` |
+| `nightscoutTreatments({ url, token? })` | carbs, insulin | Nightscout. Optional, and public once deployed |
+| `fileTreatments({ file })` | carbs, insulin | a saved Nightscout treatments `.json` |
 
 Example `mapsite.config.ts`:
 
@@ -54,7 +63,6 @@ import { nightscoutGlucose } from './scripts/sources/nightscout';
 const config: MapsiteConfig = {
   runs: [gpxRuns({ dir: 'data-in/runs' })],
   glucose: [nightscoutGlucose({ url: 'https://your-site', token: process.env.NS_TOKEN })],
-  geocodeSpots: true, // best-effort OSM names for the spot cards
 };
 export default config;
 ```
@@ -67,17 +75,39 @@ the normalized shapes in [`scripts/sources/types.ts`](scripts/sources/types.ts).
 ## How it works
 
 ```
-your data ──[ source adapters ]──▶ Run[] + GlucoseReading[]   (scripts/sources/)
+your data ──[ source adapters ]──▶ runs + glucose (+ treatments)   (scripts/sources/)
                                           │
                               scripts/build.ts
-   interpolate glucose onto each GPS point by time · color by zone ·
-   bin into ~33m cells (avg, trend, time-in-range, runs, mile-in) · rank spots
+   join glucose to each GPS point by time · match repeated routes ·
+   hide the area around home · add place names and temperature
                                           │
                                           ▼
-              public/data/*.geojson + stats.json + spots.json
+                         public/data/runs.json + stats.json
                                           │
-                                  src/ (MapLibre)  ──▶  the map
+                                  src/ (MapLibre)  ──▶  the site
 ```
+
+Distances come from the watch when the file has them (`.fit`), so totals match Strava
+and Coros. Only `.gpx`/`.tcx` files are measured from the GPS trace.
+
+**Names and notes.** A run of marathon distance is called "<City> Marathon". To name any
+other run, write notes on a race, or give a shorter race its own page, edit
+[`src/notes.json`](src/notes.json), keyed by date (add `-2` for a second run that day):
+
+```json
+{ "2026-09-19": { "title": "First 20 miler", "race": false, "notes": "How it went." } }
+```
+
+That file is committed, so anything in it is public.
+
+**Starts and ends are hidden.** The map trace within 300 m of where each run starts and
+ends is removed from the published file, and so is every run's trace near anywhere you
+repeatedly start or finish, such as home. Distances stay, so someone determined could still
+narrow down the neighborhood. Change the radius with `hideHomeM`.
+
+**What the build sends out.** Place names come from OpenStreetMap (coordinates) and
+temperatures from Open-Meteo (coordinates rounded to about 10 km, and dates). Set
+`geocodeSpots: false` and `weather: false` to send nothing.
 
 The frontend only reads the generated files — it has no idea where the data came from.
 
@@ -85,16 +115,25 @@ The frontend only reads the generated files — it has no idea where the data ca
 
 ```sh
 npm run build:data && npm run build   # → dist/ (static)
+SITE_URL=https://your-site npm run build:pages   # link previews, into dist/
 ```
+
+Link previews need a host that serves `/run/x` from `run/x.html` (Vercel with `cleanUrls`,
+Netlify and GitHub Pages do). Also change the `t1dmap.com` addresses in `index.html`.
+On the AWS setup in `infra/`, skip `build:pages`: the daily refresh writes the previews
+itself, so run it once after deploying, and exclude `run/*`, `race/*` and `year/*` from
+any `aws s3 sync --delete`.
+
+The security policy in `infra/csp.txt` lists every outside address the site may load from.
+`npm run preview` applies it too; add any new map provider there.
 
 Host `dist/` anywhere static (Vercel, Netlify, GitHub Pages). On Vercel, set the
 build command to `npm run build:data && npm run build`.
 
 ## Not medical advice
 
-This is a personal data-exploration toy. Glucose at a location is tangled with *when*
-in a run you reach it (the hover's "typically mile X" makes that visible) — patterns
-here are for curiosity, not clinical decisions.
+This is a personal data-exploration toy. The patterns here are for curiosity, not clinical
+decisions.
 
 ## License
 

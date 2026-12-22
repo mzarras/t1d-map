@@ -13,7 +13,8 @@
 #
 # The code is bundled OUTSIDE Terraform:
 #
-#   cd ../lambda && npm install && npm run build   # -> ../lambda/dist/handler.mjs
+#   npm install                                    # in the repo root
+#   cd ../lambda && npm install && npm run build   # -> ../lambda/dist/
 #   terraform apply
 #
 # archive_file below zips whatever is in that dist/ directory, so a stale bundle
@@ -44,9 +45,9 @@ resource "aws_lambda_function" "refresh" {
   runtime          = "nodejs22.x"
   handler          = "handler.handler"
 
-  # Graviton: cheaper per GB-second, and the bundle is plain JavaScript with no
-  # native dependencies (the AWS SDK comes from the runtime), so it is
-  # architecture-agnostic.
+  # Graviton: cheaper per GB-second, and the AWS SDK comes from the runtime.
+  # Not architecture-agnostic: ../lambda/build.mjs installs the arm64 build of
+  # @napi-rs/canvas, which draws the link preview pictures.
   architectures = ["arm64"]
 
   # Measured: the bake peaks around 450MB resident on the current 93 runs +
@@ -69,6 +70,7 @@ resource "aws_lambda_function" "refresh" {
       COROS_SECRET_ARN = data.aws_secretsmanager_secret.coros.arn
       NS_SECRET_ARN    = data.aws_secretsmanager_secret.nightscout.arn
       COROS_START_DAY  = var.coros_start_day
+      SITE_URL         = "https://${var.domain}"
     }
   }
 

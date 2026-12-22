@@ -1,629 +1,420 @@
-import maplibregl from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
+// One selection drives three linked views: the year of runs, the map, the trace.
+import '@fontsource/barlow/latin-400.css';
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow-condensed/latin-500.css';
+import '@fontsource/barlow-condensed/latin-600.css';
 import './style.css';
-import { MAP_ZONE_COLORS, MAP_LEGEND_ITEMS } from '../scripts/lib/mapColors';
+import { INK, NO_FILTERS, RANGES, clock, dateSpan, day, loadSite, longTime, matches, median, mmss, slopes, titleOf as nameOf, ROOT, zone, type Dataset, type Filters, type Run } from './data';
+import { RISE, calm, createMap, mapped, trendColor, type ColorBy } from './map';
+import { covered, guard, watchLayers } from './layers';
+import type { Replay } from './replay';
 
-// Token-free dark vector basemap (matches the app's muted dark aesthetic).
-const BASEMAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const rows = $('rows');
+const phone = matchMedia('(max-width: 760px)');
 
-// Atlanta fallback if there's no data yet.
-const FALLBACK_CENTER: [number, number] = [-84.37, 33.78];
+let data: Dataset = { runs: [], places: [], routes: [] };
+let site: Dataset | null = null; // kept while a visitor looks at their own runs
+let filters: Filters = { ...NO_FILTERS };
+let shown: Run[] = [];
+let picked: Run | null = null;
+let hovered: Run | null = null;
+let scrub: number | null = null; // index into the picked run
+let by: ColorBy = 'glucose';
+let reveal = 0;
+let replay: Replay | null = null;
 
-interface Stats {
-  runCount: number;
-  totalMiles: number;
-  avgGlucose: number;
-  timeInRange: number;
-  dateRange: { start: string; end: string } | null;
+const view = createMap('map');
+const { map } = view;
+const focus = () => picked ?? hovered;
+let bannerTimer = 0;
+const banner = (s: string, ms = 0) => {
+  clearTimeout(bannerTimer); $('banner').textContent = s; $('banner').hidden = !s;
+  if (ms) bannerTimer = window.setTimeout(() => banner(''), ms);
+};
+$('banner').onclick = () => banner('');
+let mapBroken = '';
+view.whenBroken((why) => { mapBroken = why; banner(why); });
+// A view's code is fetched when first opened, so it can fail on a bad connection or after an update.
+addEventListener('unhandledrejection', (e) => { if (/import|module script|preload/i.test(String(e.reason?.message))) banner("That part of the site didn't load. Check your connection and reload the page."); });
+const titleOf = (r: Run) => nameOf(data, r);
+/** The address names what's open, so any view can be shared. Visitors' own runs never get one. */
+const address = (path: string) => { if (data === site || !site) history.replaceState(history.state, '', ROOT + path); };
+const linkTo = (path: string) => (site && data !== site ? null : location.origin + ROOT + path);
+
+// ----------------------------------------------------------------- filters
+
+function options(sel: HTMLSelectElement, all: string, list: [string, string][]) {
+  sel.replaceChildren(new Option(all, ''), ...list.map(([v, l]) => new Option(l, v)));
 }
 
-interface Spot {
-  lat: number; lng: number;
-  tir: number; level: number; effect: number; passes: number; mileIn: number;
-  name?: string | null;
-}
-
-interface SpotsData {
-  best?: Spot[];
-  watch?: Spot[];
-}
-
-const map = new maplibregl.Map({
-  container: 'map',
-  style: BASEMAP_STYLE,
-  center: FALLBACK_CENTER,
-  zoom: 11,
-  attributionControl: { compact: true },
-});
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
-
-// MapLibre can measure its container before the layout has settled, rendering
-// the map at the wrong size on first paint (it only corrects on a window
-// resize). A ResizeObserver keeps the canvas matched to the container from the
-// very first frame and through any later layout shifts.
-new ResizeObserver(() => map.resize()).observe(document.getElementById('map')!);
-
-// Handy for console debugging in dev (e.g. window.__map.jumpTo(...)).
-if (import.meta.env.DEV) (window as unknown as { __map: maplibregl.Map }).__map = map;
-
-// Anything that would otherwise leave the page silently blank gets said out loud.
-let bannerShown = false;
-function showBanner(msg: string) {
-  const el = document.getElementById('banner') as HTMLElement;
-  el.textContent = msg;
-  el.hidden = false;
-  bannerShown = true;
-}
-
-map.on('error', (e) => {
-  console.error(e.error ?? e);
-  if (!map.isStyleLoaded() && !bannerShown) {
-    showBanner("Couldn't load the basemap. Check your connection and reload.");
+function buildFilters() {
+  const form = $('filters');
+  form.replaceChildren();
+  const add = (key: keyof Filters, all: string, list: [string, string][]) => {
+    if (list.length < 2) return;
+    const s = document.createElement('select');
+    s.dataset.key = key; s.setAttribute('aria-label', all);
+    options(s, all, list);
+    s.value = filters[key];
+    s.onchange = () => { filters[key] = s.value; if (key === 'dates' && s.value === 'custom') seedDates(); apply(true); };
+    form.append(s);
+    if (key === 'dates') form.append(dates);
+  };
+  const dates = document.createElement('span');
+  dates.id = 'customDates';
+  for (const [k, l] of [['from', 'From'], ['to', 'to']] as const) {
+    const i = document.createElement('input');
+    i.type = 'date'; i.id = k; i.setAttribute('aria-label', l === 'to' ? 'To date' : 'From date');
+    i.onchange = () => { filters[k] = i.value; apply(true); };
+    dates.append(l, i);
   }
+  const years = [...new Set(data.runs.map((r) => r.date.slice(0, 4)))].reverse();
+  const count = (k: 'place' | 'route', i: number) => data.runs.filter((r) => r[k] === i).length;
+  add('dates', 'All dates', [...years.map((y): [string, string] => [y, y]), ['d30', 'Last 30 days'], ['d90', 'Last 90 days'], ['custom', 'Choose dates…']]);
+  add('place', 'All places', data.places.map((p, i): [string, string] => [String(i), `${p.name} (${count('place', i)})`]));
+  add('route', 'All routes', data.routes.map((p, i): [string, string] => [String(i), `${p.name} (${count('route', i)})`]));
+  for (const k of ['start', 'time', 'temp', 'pace', 'length'] as const) {
+    if (data.runs.some((r) => RANGES[k].of(r) != null)) add(k, RANGES[k].label, RANGES[k].ranges.map(([v, l]) => [v, l]));
+  }
+  const reset = document.createElement('button');
+  reset.type = 'button'; reset.id = 'reset'; reset.textContent = 'Clear filters';
+  reset.onclick = () => { filters = { ...NO_FILTERS }; apply(true); };
+  form.append(reset);
+}
+function seedDates() { filters.from ||= data.runs[0].date; filters.to ||= data.runs.at(-1)!.date; }
+
+function apply(move = false) {
+  shown = data.runs.filter((r) => matches(r, filters));
+  $('filters').querySelectorAll('select').forEach((s) => { const v = filters[s.dataset.key as keyof Filters]; s.value = v; s.classList.toggle('on', !!v); });
+  $('customDates').hidden = filters.dates !== 'custom';
+  $<HTMLInputElement>('from').value = filters.from; $<HTMLInputElement>('to').value = filters.to;
+  const active = Object.values(filters).some(Boolean);
+  $('reset').hidden = !active;
+  $('totals').textContent = `${shown.length} run${shown.length === 1 ? '' : 's'}, ${shown.reduce((s, r) => s + r.miles, 0).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} miles`;
+  $('yearCard').textContent = active ? 'Poster of these' : 'Year poster';
+  $<HTMLButtonElement>('yearCard').disabled = !shown.length;
+  $('rows').style.setProperty('--rows-h', `${Math.max(120, Math.min(shown.length * 30, 760))}px`);
+  if (move) { reveal = Infinity; pick(null); } else draw();
+}
+
+// ------------------------------------------------------------------ views
+
+/** With everything selected, open on the place you run most, not on the whole globe. */
+function frameShown(ms?: number) {
+  if (!shown.length) return;
+  const n = new Map<number, number>();
+  shown.forEach((r) => n.set(r.place, (n.get(r.place) ?? 0) + 1));
+  const main = [...n].sort((a, b) => b[1] - a[1])[0][0];
+  view.whenReady(() => view.frame(shown.filter((r) => r.place === main), ms));
+}
+
+function ctx(id: string) {
+  const c = $<HTMLCanvasElement>(id); const box = c.parentElement!; const w = box.clientWidth; const h = box.clientHeight; const d = devicePixelRatio;
+  if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+  const g = c.getContext('2d')!;
+  g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
+  g.font = '500 13px Barlow, sans-serif'; g.textBaseline = 'middle';
+  return { g, w, h };
+}
+const GUT = 38;
+const rowHeight = (h: number) => Math.min(30, h / Math.max(1, shown.length));
+
+function drawYear() {
+  const { g, w, h } = ctx('tapestry');
+  const rh = rowHeight(h); const named = rh >= 17; const gut = named ? 62 : GUT;
+  const longest = Math.max(1, ...shown.map((r) => r.miles));
+  const f = focus(); let month = '';
+  shown.forEach((r, n) => {
+    const y = n * rh; const mo = day(r, { month: 'short' });
+    if (named) { g.fillStyle = f === r ? INK.ink : INK.soft; g.fillText(day(r, { month: 'short', day: 'numeric' }), 4, y + rh / 2); }
+    else if (mo !== month) { g.fillStyle = INK.soft; g.fillText(mo, 4, y + Math.max(rh / 2, 7)); }
+    month = mo;
+    g.globalAlpha = n >= reveal ? 0.05 : f && f !== r ? 0.28 : 1;
+    const { mi, g: v } = r.track; const x = (m: number) => gut + (m / longest) * (w - gut);
+    const bar = named ? Math.min(12, rh - 5) : Math.max(1.5, rh * 0.78);
+    let from = 0;
+    for (let k = 1; k <= mi.length; k++) { // batch runs of one colour into a single rect
+      if (k < mi.length && zone(v[k]) === zone(v[from])) continue;
+      g.fillStyle = zone(v[from]); g.fillRect(x(mi[from]), y + (rh - bar) / 2, x(mi[Math.min(k, mi.length - 1)]) - x(mi[from]), bar);
+      from = k;
+    }
+    g.globalAlpha = 1;
+    if (f === r && !named) { g.fillStyle = INK.ink; g.fillRect(gut - 6, y, 3, Math.max(3, rh)); }
+  });
+}
+
+let axis = { max: 14, w: 1 };
+function drawTrace() {
+  const { g, w, h } = ctx('chart');
+  const f = focus();
+  const max = Math.max(1, ...(f ? [f] : shown).map((r) => r.miles)); axis = { max, w };
+  const scope = f ? data.runs.filter((r) => r === f || (f.route != null && r.route === f.route)) : shown;
+  const top = Math.max(220, ...scope.map((r) => Math.max(...r.track.g.map((v) => v ?? 0)))) + 5;
+  const X = (m: number) => GUT + (m / max) * (w - GUT - 8); const Y = (v: number) => 8 + (1 - (v - 40) / (top - 40)) * (h - 34);
+  g.fillStyle = 'rgba(59,143,106,.13)'; g.fillRect(GUT, Y(180), w - GUT - 8, Y(70) - Y(180));
+  g.fillStyle = INK.soft; g.textAlign = 'right';
+  for (const v of [70, 180, ...(top > 260 ? [Math.floor(top / 50) * 50] : [])]) g.fillText(String(v), GUT - 8, Y(v));
+  g.textAlign = 'center';
+  const step = [1, 2, 5, 10].find((s) => (max / s) * 54 < w) ?? 10;
+  for (let m = step; m <= max; m += step) g.fillText(m === step ? `mile ${m}` : String(m), X(m), h - 8);
+  g.textAlign = 'left'; g.lineJoin = 'round'; g.lineCap = 'round';
+  const path = (r: Run, width: number, flat?: string) => {
+    const rise = !flat && f && by === 'trend' ? slopes(r).map(trendColor) : null; // one run's line matches the map
+    const { mi, g: v } = r.track; let c = ''; g.lineWidth = width; g.beginPath();
+    for (let k = 1; k < mi.length; k++) {
+      if (v[k] == null || v[k - 1] == null) { c = ''; continue; }
+      const next = flat ?? rise?.[k] ?? zone(v[k]);
+      if (next !== c) { g.stroke(); g.beginPath(); g.strokeStyle = c = next; g.moveTo(X(mi[k - 1]), Y(v[k - 1]!)); }
+      g.lineTo(X(mi[k]), Y(v[k]!));
+    }
+    g.stroke();
+  };
+  if (f) {
+    // Other runs of this same route are the useful comparison; anything else is noise.
+    g.globalAlpha = 0.9;
+    data.runs.forEach((r) => { if (r !== f && f.route != null && r.route === f.route) path(r, 1, '#3a4d56'); });
+    g.globalAlpha = 1; path(f, 3);
+    if (picked && scrub != null && f.track.g[scrub] != null) {
+      g.fillStyle = INK.ink; g.strokeStyle = INK.ground; g.lineWidth = 3;
+      g.beginPath(); g.arc(X(f.track.mi[scrub]), Y(f.track.g[scrub]!), 7, 0, 7); g.fill(); g.stroke();
+    }
+  } else {
+    g.globalAlpha = shown.length > 60 ? 0.5 : 0.8;
+    shown.forEach((r, n) => { if (n < reveal) path(r, shown.length > 60 ? 1.2 : 1.8); });
+    g.globalAlpha = 1;
+  }
+}
+
+function say() {
+  const f = focus();
+  $('runActions').hidden = $('clear').hidden = !picked;
+  if (!site) { $('headline').textContent = $('detail').textContent = ''; return; } // still loading
+  $('rowNow').textContent = f ? `${day(f, { weekday: 'long', month: 'long', day: 'numeric' })}, ${f.miles.toFixed(1)} miles, run ${shown.indexOf(f) + 1} of ${shown.length}` : '';
+  if (f) rows.setAttribute('aria-activedescendant', 'rowNow'); else rows.removeAttribute('aria-activedescendant');
+  if (f) {
+    const sugar = f.g0 == null ? 'no glucose readings' : `${f.g0} to ${f.g1} mg/dL`;
+    $('headline').textContent = f.title ? `${f.title}: ${sugar}` : `${day(f, { weekday: 'long', month: 'long', day: 'numeric' })}: ${f.miles.toFixed(1)} miles, ${sugar}`;
+    if (picked && scrub != null) {
+      const t = f.track;
+      $('detail').textContent = `Mile ${t.mi[scrub].toFixed(1)}, ${longTime(t.min[scrub])} in: ${t.g[scrub] ?? 'no'}${t.g[scrub] == null ? ' reading' : ' mg/dL'}${t.hr[scrub] ? `, ${t.hr[scrub]} bpm` : ''}`;
+      return;
+    }
+    const carbs = f.fuel?.reduce((s, [, c]) => s + c, 0) ?? 0; const units = f.fuel?.reduce((s, [, , u]) => s + u, 0) ?? 0;
+    $('detail').textContent = [
+      f.title ? `${day(f)}, ${f.miles.toFixed(1)} miles` : '', `${mmss(f.pace)} a mile`, f.hr ? `${f.hr} bpm` : '', clock(f.hour), f.tempF == null ? '' : `${f.tempF}°F`,
+      f.inRange == null ? '' : `${f.inRange}% in range`, f.fuel ? `${carbs} g carbs and ${units.toFixed(1)} units from 2 hours before` : '',
+    ].filter(Boolean).join(', ');
+    return;
+  }
+  const read = shown.filter((r) => r.g0 != null); const low = read.filter((r) => r.lowAt != null);
+  if (!shown.length) { $('headline').textContent = 'No runs match these filters'; $('detail').textContent = 'Clear one to see more.'; return; }
+  $('headline').textContent = `${low.length} of ${read.length} run${read.length === 1 ? '' : 's'} went under 70`;
+  const minutes = read.reduce((s, r) => s + r.minutes, 0); const change = read.length ? median(read.map((r) => r.g1! - r.g0!)) : 0;
+  $('detail').textContent = [
+    read.length ? `${Math.round(read.reduce((s, r) => s + r.inRange! * r.minutes, 0) / minutes)}% in range.` : '',
+    read.length ? `Typical change from start to finish: ${change > 0 ? '+' : ''}${change} mg/dL.` : '',
+    low.length > 2 ? `Typical first low: mile ${median(low.map((r) => r.lowAt!)).toFixed(1)}.` : '',
+  ].join(' ');
+}
+
+function draw() {
+  drawYear(); drawTrace(); say();
+  view.show(shown.filter((_, n) => n < reveal).map((r) => r.id), focus()?.id ?? null);
+}
+
+// -------------------------------------------------------------- selection
+
+function hover(r: Run | null) { if (!picked && hovered !== r && !replay?.open) { hovered = r; draw(); } }
+
+/** Read one point off the chart, and show where on the map it was. */
+function readAt(i: number | null) {
+  if (i == null && scrub == null) return;
+  // The reading is shorter than the summary it replaces; hold the space so the chart doesn't jump under a finger.
+  const d = $('detail'); d.style.minHeight = i == null ? '' : d.style.minHeight || `${d.offsetHeight}px`;
+  scrub = i; const t = picked?.track;
+  view.spot(i != null && t?.lng[i] != null ? [t.lng[i]!, t.lat[i]!] : null, t && i != null ? (by === 'trend' ? trendColor(slopes(picked!)[i]) : zone(t.g[i])) : undefined);
+}
+
+function pick(r: Run | null, move = true) {
+  reveal = Infinity; picked = r; hovered = null; readAt(null);
+  if (r) guard();
+  address(r ? `run/${r.slug}` : '');
+  if (r) {
+    $('replayBtn').hidden = !mapped(r);
+    const same = r.route == null ? 0 : data.runs.filter((q) => q.route === r.route).length;
+    $('racePage').hidden = !r.race; $('duelOpen').hidden = !mapped(r) || data.runs.filter(mapped).length < 2;
+    $('compare').hidden = same < 2; $('compare').textContent = `Compare ${same} runs of this route`;
+  }
+  if (move) { if (r) view.whenReady(() => view.frame([r])); else frameShown(); }
+  draw();
+}
+
+async function openReplay() {
+  if (mapBroken) { banner(mapBroken, 8000); return; }
+  if (!picked || !map) return;
+  const run = picked;
+  replay ??= new (await import('./replay')).Replay(map, $('replay'));
+  const others = run.route == null ? [] : data.runs.filter((r) => r !== run && r.route === run.route);
+  let waiting = true; const slow = setTimeout(() => { if (waiting) banner('Loading the map…'); }, 600);
+  view.whenReady(() => {
+    waiting = false; clearTimeout(slow); if ($('banner').textContent === 'Loading the map…') banner('');
+    if (picked !== run) return;
+    readAt(null); scrollTo(0, 0); replay!.start(run, others, titleOf(run), () => { draw(); $('replayBtn').focus(); });
+  });
+  if (import.meta.env.DEV) (window as unknown as { __replay: Replay }).__replay = replay;
+}
+
+function setData(d: Dataset) {
+  data = d; filters = { ...NO_FILTERS }; picked = hovered = null;
+  $('racesOpen').hidden = !d.runs.some((r) => r.race);
+  buildFilters(); view.setRuns(d.runs, by); apply();
+}
+
+/** What the map's colours mean right now. */
+function mapKey() {
+  const bar = (colors: string[]) => `<span class="ramp">${colors.map((c) => `<i style="background:${c}"></i>`).join('')}</span>`;
+  $('mapKey').innerHTML = by === 'trend' ? `<b>Falling fast</b>${bar(RISE)}<b>Rising fast</b>`
+    : by === 'often' ? `<b>Once</b>${bar([0.14, 0.3, 0.5, 0.75, 1].map((a) => `rgba(233,239,236,${a})`))}<b>Often</b>`
+      : '<span><i class="low"></i>Under 70</span><span><i class="ok"></i>70 to 180</span><span><i class="high"></i>Over 180</span>';
+}
+
+// ----------------------------------------------------------------- wiring
+
+const rowAt = (e: MouseEvent): Run | null => {
+  const b = rows.getBoundingClientRect(); return shown[Math.floor((e.clientY - b.top) / rowHeight(b.height))] ?? null;
+};
+rows.onpointermove = (e) => { if (e.pointerType === 'mouse') hover(rowAt(e)); };
+rows.onpointerleave = () => hover(null);
+rows.onclick = (e) => { const r = rowAt(e); if (r) { pick(r); if (phone.matches) scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' }); } };
+rows.onkeydown = (e) => {
+  const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+  if (e.key === 'Enter' && picked) void openReplay();
+  if (!d || !shown.length) return;
+  e.preventDefault();
+  const n = picked ? shown.indexOf(picked) + d : d > 0 ? 0 : shown.length - 1;
+  pick(shown[Math.max(0, Math.min(shown.length - 1, n))]);
+};
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && picked && !replay?.open && !covered() && !document.querySelector('dialog[open]')) pick(null); });
+
+$('plot').onpointermove = $('plot').onpointerdown = (e) => {
+  if (!picked) return;
+  const b = $('plot').getBoundingClientRect(); const m = ((e.clientX - b.left - GUT) / (axis.w - GUT - 8)) * axis.max;
+  const i = picked.track.mi.findIndex((v) => v >= m);
+  readAt(i < 0 ? picked.track.mi.length - 1 : i); drawTrace(); say();
+};
+$('plot').onpointerleave = (e) => { if (e.pointerType !== 'mouse') return; readAt(null); if (picked) { drawTrace(); say(); } };
+
+if (map) view.whenReady(() => {
+  const run = (e: { features?: { properties: Record<string, unknown> }[] }) => data.runs[Number(e.features?.[0].properties.i)] ?? null;
+  map.on('mousemove', 'runs', (e) => { if (!picked && !replay?.open) { map.getCanvas().style.cursor = 'pointer'; hover(run(e)); } });
+  map.on('mousemove', (e) => { // once focused, 'runs' is filtered out, so test the lines still drawn
+    if (picked || !hovered || replay?.open) return;
+    const near = map.queryRenderedFeatures([[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]], { layers: ['focus', 'others'] });
+    const same = near.find((n) => n.properties.i === hovered!.id) ?? near[0];
+    if (!same) map.getCanvas().style.cursor = '';
+    hover(same ? data.runs[same.properties.i] : null);
+  });
+  map.on('mouseout', () => hover(null));
+  map.on('click', (e) => {
+    if (replay?.open) return;
+    const hit = hovered ?? data.runs[map.queryRenderedFeatures([[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], { layers: ['focus', 'runs', 'others'] })[0]?.properties.i];
+    if (hit !== picked) pick(hit ?? null); // tapping empty map goes back to every run
+  });
 });
+map?.on('error', (e) => console.warn(e.error?.message ?? e));
 
-// The CDN can also just hang, which never fires an 'error' event.
-const styleWatchdog = window.setTimeout(() => {
-  if (!map.isStyleLoaded()) showBanner('The basemap is taking a while to load. Check your connection.');
-}, 12000);
+$('clear').onclick = () => { pick(null); rows.focus({ preventScroll: true }); };
+$('replayBtn').onclick = () => void openReplay();
+$('compare').onclick = () => { filters = { ...NO_FILTERS, route: String(picked!.route) }; apply(true); };
+$('filters').onsubmit = (e) => e.preventDefault();
+$<HTMLSelectElement>('colorby').onchange = (e) => {
+  by = (e.target as HTMLSelectElement).value as ColorBy; view.setRuns(data.runs, by); mapKey(); draw();
+};
+mapKey();
 
-// Build a data-driven color expression from the shared zone palette.
-const zoneColorExpression: maplibregl.ExpressionSpecification = [
-  'match',
-  ['get', 'zone'],
-  'inRange', MAP_ZONE_COLORS.inRange,
-  'borderlineHigh', MAP_ZONE_COLORS.borderlineHigh,
-  'high', MAP_ZONE_COLORS.high,
-  'borderlineLow', MAP_ZONE_COLORS.borderlineLow,
-  'low', MAP_ZONE_COLORS.low,
-  /* default (no glucose data) */ MAP_ZONE_COLORS.null,
-];
-
-// Running-frequency colormap (magma). Single source of truth for both the
-// MapLibre heatmap paint and the CSS legend bar. density 0..1 → color.
-// Dark/cool = run rarely, bright/hot = run constantly.
-const HEAT_STOPS: [number, string][] = [
-  [0.0, 'rgba(10, 8, 30, 0)'],
-  [0.1, '#1b1147'],
-  [0.25, '#46127a'],
-  [0.4, '#7a1c81'],
-  [0.55, '#b32f6f'],
-  [0.7, '#e35262'],
-  [0.82, '#fb8761'],
-  [0.92, '#fec488'],
-  [1.0, '#fcfdbf'],
-];
-
-const heatmapColorExpression = [
-  'interpolate',
-  ['linear'],
-  ['heatmap-density'],
-  ...HEAT_STOPS.flatMap(([stop, color]) => [stop, color]),
-] as unknown as maplibregl.ExpressionSpecification;
-
-// CSS gradient mirroring the colormap (skips the transparent low end).
-const heatGradientCss = `linear-gradient(90deg, ${HEAT_STOPS.filter(([p]) => p > 0)
-  .map(([p, c]) => `${c} ${Math.round((p / 1) * 100)}%`)
-  .join(', ')})`;
-
-// Diverging scale for the glucose-effect view: where does my sugar trend up/down?
-// Domain is mg/dL per minute, clamped to ±1.5. Distinct from the zone greens.
-const effectColorExpression = [
-  'interpolate',
-  ['linear'],
-  ['coalesce', ['get', 'effect'], 0],
-  -1.5, '#2563eb', // sugar falls fast — blue
-  -0.5, '#7dd3fc', // falls gently
-  0.0, '#cbd5e1', // steady — slate
-  0.5, '#fbbf24', // rises gently — amber
-  1.5, '#ef4444', // rises fast — red
-] as unknown as maplibregl.ExpressionSpecification;
-
-const effectGradientCss =
-  'linear-gradient(90deg, #2563eb 0%, #7dd3fc 25%, #cbd5e1 50%, #fbbf24 75%, #ef4444 100%)';
-
-// Avg-glucose-level scale: green where typically in range, warm where higher,
-// coral where lower. Domain ~70–250 mg/dL.
-const levelColorExpression = [
-  'interpolate',
-  ['linear'],
-  ['coalesce', ['get', 'level'], 130],
-  70, '#f87171', // low
-  100, '#34d399', // in range
-  150, '#34d399',
-  180, '#fbbf24', // edge of high
-  210, '#fb923c',
-  250, '#ef4444', // well high
-] as unknown as maplibregl.ExpressionSpecification;
-
-const levelGradientCss =
-  'linear-gradient(90deg, #f87171 0%, #34d399 17%, #34d399 44%, #fbbf24 61%, #fb923c 78%, #ef4444 100%)';
-
-// Cells run fewer times than this are dimmed (too little data to trust).
-const MIN_PASSES = 3;
-
-// Which metric the glucose-effect view colors by.
-let effectMetric: 'trend' | 'level' = 'trend';
-
-const VIEW_CAPTIONS: Record<string, string> = {
-  routes: 'Each line is a run, colored by my blood sugar at that spot.',
-  heatmap: 'Brighter roads are the ones I run most — counting only stretches my CGM was reading.',
-  effect: 'Where my sugar tends to fall (blue) or rise (red). Tap or hover a road for details.',
+document.querySelectorAll<HTMLButtonElement>('[data-close]').forEach((b) => { b.onclick = () => b.closest('dialog')!.close(); });
+const share = (r: Run) => void studio().then((m) => m.openStudio({ runs: [r], single: true, title: titleOf(r), name: r.slug, link: linkTo(r.race ? `race/${r.race}` : `run/${r.slug}`) }));
+const raceActions = {
+  replay: (r: Run) => { pick(r); void openReplay(); }, card: share, link: (r: Run) => linkTo(`race/${r.race}`),
+  duel: (a: Run, b: Run) => void openDuel(a, b), go: (r: Run | null) => address(r ? `race/${r.race}` : picked ? `run/${picked.slug}` : ''),
+};
+const openRace = (r: Run) => import('./race').then((m) => m.openRace(data, r, raceActions));
+async function openDuel(a: Run, b: Run) {
+  if (mapBroken) { banner(mapBroken, 8000); return; }
+  const { openDuel: open } = await import('./duel'); const before = location.href;
+  open(data, a, b, (p, q) => { if (data === site || !site) history.replaceState(history.state, '', `${ROOT}?vs=${p.slug},${q.slug}`); }, () => { history.replaceState(history.state, '', before); if (!$('racePageView').hidden) document.body.classList.add('covered'); });
+}
+const openRecap = (y: string) => import('./recap').then((m) => m.openRecap(data, y, {
+  open: (r) => pick(r), link: (q) => linkTo(`year/${q}`), go: (q) => address(q ? `year/${q}` : picked ? `run/${picked.slug}` : ''),
+}));
+$('racesOpen').onclick = () => { const r = data.runs.filter((q) => q.race).at(-1); if (r) void openRace(r); };
+$('recapOpen').onclick = () => { if (data.runs.length) void openRecap(filters.dates.match(/^\d{4}$/)?.[0] ?? data.runs.at(-1)!.date.slice(0, 4)); };
+$('racePage').onclick = () => void openRace(picked!);
+$('duelOpen').onclick = async () => { const a = picked!; const b = (await import('./duel')).rivalFor(data, a); if (b) void openDuel(a, b); };
+const studio = () => import('./studio');
+$('card').onclick = () => share(picked!);
+$('yearCard').onclick = () => {
+  const [a] = dateSpan(filters); const whole = !Object.values(filters).some(Boolean) || /^\d{4}$/.test(filters.dates);
+  const years = [...new Set(shown.map((r) => r.date.slice(0, 4)))];
+  const title = filters.route ? data.routes[Number(filters.route)].name : filters.place ? data.places[Number(filters.place)].name
+    : whole && years.length === 1 ? `My ${years[0]} in blood sugar` : `${day(shown[0], { month: 'short', day: 'numeric' })} to ${day(shown.at(-1)!, { month: 'short', day: 'numeric' })}`;
+  const runs = shown;
+  void studio().then((m) => m.openStudio({ runs, single: false, title, name: whole ? years.join('-') : a, link: whole && years.length === 1 ? linkTo(`year/${years[0]}`) : null }));
 };
 
-async function loadJSON<T>(path: string): Promise<T | null> {
+$('ownOpen').onclick = () => {
+  if (site && data !== site) { $('ownOpen').textContent = 'Try your own run'; setData(site); frameShown(); return; }
+  $('ownNote').textContent = ''; $<HTMLDialogElement>('ownDialog').showModal();
+};
+$('ownGo').onclick = async () => {
+  const runs = [...($<HTMLInputElement>('ownRuns').files ?? [])]; const cgm = $<HTMLInputElement>('ownGlucose').files?.[0];
+  if (!runs.length || !cgm) { $('ownNote').textContent = 'Choose at least one run and one glucose file.'; return; }
+  $('ownNote').textContent = 'Reading your files…';
   try {
-    const res = await fetch(path);
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
-}
+    const own = await (await import('./own')).readOwn(runs, cgm);
+    site ??= data; reveal = Infinity; setData(own); frameShown(); banner('');
+    $('ownNote').textContent = ''; $('ownOpen').textContent = 'Back to the original runs'; $<HTMLDialogElement>('ownDialog').close();
+    if (own.runs.length === 1) pick(own.runs[0]);
+  } catch (err) { $('ownNote').textContent = (err as Error).message; }
+};
 
-function eachCoord(fc: GeoJSON.FeatureCollection, cb: (lng: number, lat: number) => void) {
-  for (const f of fc.features ?? []) {
-    const g = f?.geometry;
-    if (!g) continue;
-    const coords =
-      g.type === 'LineString' ? g.coordinates : g.type === 'Point' ? [g.coordinates] : [];
-    for (const c of coords as number[][]) cb(c[0], c[1]);
-  }
-}
+for (const id of ['plot', 'rows']) new ResizeObserver(() => { if (!replay?.open) draw(); }).observe($(id));
+void document.fonts.ready.then(draw);
 
-// The data can span several cities (Atlanta, NJ, Berlin…), so fitting *all* runs
-// zooms out to an ocean. Instead frame the densest ~33km cluster — the main hub.
-function densestBounds(fc: GeoJSON.FeatureCollection): maplibregl.LngLatBounds | null {
-  const BUCKET = 0.3;
-  const counts = new Map<string, number>();
-  eachCoord(fc, (lng, lat) => {
-    const k = `${Math.round(lng / BUCKET)}:${Math.round(lat / BUCKET)}`;
-    counts.set(k, (counts.get(k) ?? 0) + 1);
-  });
-  if (!counts.size) return null;
-  let best = '';
-  let bestN = -1;
-  for (const [k, n] of counts) if (n > bestN) { bestN = n; best = k; }
-  const [bx, by] = best.split(':').map(Number);
-  const b = new maplibregl.LngLatBounds();
-  let any = false;
-  eachCoord(fc, (lng, lat) => {
-    if (Math.abs(Math.round(lng / BUCKET) - bx) <= 1 && Math.abs(Math.round(lat / BUCKET) - by) <= 1) {
-      b.extend([lng, lat]);
-      any = true;
+// ------------------------------------------------------------------- start
+
+try {
+  // /run/2026-10-11, or ?go=run/2026-10-11 from that page's own hop back here; #run= is the old form.
+  const query = new URLSearchParams(location.search);
+  const [, kind, key] = (query.get('go') ?? location.pathname).match(/(run|race|year)\/([^/]+)$/) ?? [];
+  const versus = query.get('vs')?.split(',') ?? []; const old = location.hash.match(/^#run=[\d-]+\.(\d+)$/)?.[1];
+  watchLayers({ open: () => !!picked, close: () => pick(null), address: () => address(picked ? `run/${picked.slug}` : '') });
+  site = await loadSite();
+  setData(site); address('');
+  const bySlug = (s: string) => data.runs.find((r) => r.slug === s);
+  const linked = kind === 'run' ? bySlug(key) : kind === 'race' ? data.runs.find((r) => r.race === key) : old ? data.runs[Number(old)] : undefined;
+  const [left, right] = versus.map(bySlug);
+  if ((kind || old || versus.length) && !linked && !(left && right) && !(kind === 'year' && data.runs.some((r) => r.date.startsWith(key)))) banner("That link doesn't match a run here, so this is everything.", 10_000);
+  if (kind === 'race' && linked) void openRace(linked);
+  if (kind === 'year' && data.runs.some((r) => r.date.startsWith(key))) void openRecap(key);
+  if (left && right) void openDuel(left, right);
+  if (linked && kind !== 'race') pick(linked);
+  else {
+    frameShown(0);
+    if (calm) { reveal = Infinity; draw(); }
+    else {
+      const t0 = performance.now();
+      const step = (t: number) => { // the year lays itself down, once
+        if (reveal === Infinity) return;
+        reveal = ((t - t0) / 2200) * data.runs.length;
+        if (reveal >= data.runs.length) reveal = Infinity;
+        draw(); requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
     }
-  });
-  return any ? b : null;
-}
-
-// Room for the overlay panels on desktop; a slim symmetric inset on phones,
-// where the panels dock to the bottom. MapLibre silently ignores a fitBounds
-// whose padding exceeds the canvas, so every side is capped well under it.
-function fitPadding(): maplibregl.PaddingOptions {
-  const el = map.getContainer();
-  const w = el.clientWidth || window.innerWidth;
-  const h = el.clientHeight || window.innerHeight;
-  const wide = w >= 700;
-  const cap = (v: number, total: number) => Math.max(8, Math.min(v, Math.floor(total * 0.3)));
-  return {
-    top: cap(wide ? 90 : 24, h),
-    bottom: cap(wide ? 90 : 170, h),
-    left: cap(wide ? 330 : 24, w),
-    right: cap(wide ? 330 : 24, w),
-  };
-}
-
-// Kept so a rotation / window resize can re-frame — but only until the visitor
-// has moved the map themselves.
-let framing: maplibregl.LngLatBounds | null = null;
-let userMoved = false;
-map.on('dragstart', () => { userMoved = true; });
-map.on('zoomstart', (e) => { if (e.originalEvent) userMoved = true; });
-
-let refitTimer = 0;
-window.addEventListener('resize', () => {
-  window.clearTimeout(refitTimer);
-  refitTimer = window.setTimeout(() => {
-    if (framing && !userMoved) map.fitBounds(framing, { padding: fitPadding(), duration: 0 });
-  }, 200);
-});
-
-map.on('load', async () => {
-  window.clearTimeout(styleWatchdog);
-
-  const [runs, glucose, effect, spots, stats] = await Promise.all([
-    loadJSON<GeoJSON.FeatureCollection>('data/runs.geojson'),
-    loadJSON<GeoJSON.FeatureCollection>('data/glucose-points.geojson'),
-    loadJSON<GeoJSON.FeatureCollection>('data/effect.geojson'),
-    loadJSON<SpotsData>('data/spots.json'),
-    loadJSON<Partial<Stats>>('data/stats.json'),
-  ]);
-
-  try {
-    renderStats(stats);
-  } catch (err) {
-    console.error(err);
   }
-  try {
-    renderSpots(spots);
-  } catch (err) {
-    console.error(err);
-  }
-
-  try {
-    addLayers(runs, glucose, effect);
-  } catch (err) {
-    console.error(err);
-    showBanner('Something went wrong drawing the map. Try reloading.');
-    return;
-  }
-
-  layersReady = true;
-  setEffectMetric(effectMetric);
-  setView(currentView);
-  wireEffectInspector();
-
-  // Ensure the canvas is sized to its container before we fit bounds, so the
-  // initial framing is computed against the correct dimensions.
-  map.resize();
-
-  // Fit to the densest cluster (main running hub), leaving room for the panels.
-  framing = (effect && densestBounds(effect)) || (runs && densestBounds(runs));
-  if (framing) map.fitBounds(framing, { padding: fitPadding(), duration: 0 });
-});
-
-function addLayers(
-  runs: GeoJSON.FeatureCollection | null,
-  glucose: GeoJSON.FeatureCollection | null,
-  effect: GeoJSON.FeatureCollection | null,
-) {
-  const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
-
-  // --- Routes (two stacked lines: wide glow underlay + crisp core) ---
-  map.addSource('runs', { type: 'geojson', data: runs ?? empty });
-
-  // Wide, soft, semi-transparent glow — overlapping runs ADD up, so the roads
-  // run most often bloom brightest even when zoomed all the way out.
-  map.addLayer({
-    id: 'runs-glow',
-    type: 'line',
-    source: 'runs',
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: {
-      'line-color': zoneColorExpression,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 11, 7, 14, 12, 17, 20],
-      'line-opacity': 0.16,
-      'line-blur': ['interpolate', ['linear'], ['zoom'], 8, 3, 14, 6],
-    },
-  });
-  // Crisp core, also semi-transparent so frequently-run roads read as denser.
-  map.addLayer({
-    id: 'runs-core',
-    type: 'line',
-    source: 'runs',
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: {
-      'line-color': zoneColorExpression,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.4, 11, 2, 14, 3.2, 17, 5],
-      'line-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0.5, 14, 0.7],
-    },
-  });
-
-  // --- Glucose heatmap (hidden by default; hotter where glucose runs higher) ---
-  map.addSource('glucose', { type: 'geojson', data: glucose ?? empty });
-  map.addLayer({
-    id: 'glucose-heat',
-    type: 'heatmap',
-    source: 'glucose',
-    layout: { visibility: 'none' },
-    paint: {
-      // Every GPS sample counts equally → density == how often I run there.
-      'heatmap-weight': 0.6,
-      // Kept low — and lower still when zoomed out — so popular and one-off
-      // roads don't both saturate to the bright end at metro scale.
-      'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 9, 0.06, 11, 0.12, 13, 0.32, 16, 0.65],
-      'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 9, 3.5, 11, 6, 13, 11, 16, 20],
-      'heatmap-opacity': 0.9,
-      'heatmap-color': heatmapColorExpression,
-    },
-  });
-
-  // --- Glucose effect (hidden by default): roads colored by glucose trend ---
-  map.addSource('effect', { type: 'geojson', data: effect ?? empty });
-  map.addLayer({
-    id: 'effect-glow',
-    type: 'line',
-    source: 'effect',
-    layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-    paint: {
-      'line-color': effectColorExpression,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 9, 4, 14, 12, 17, 20],
-      'line-opacity': ['case', ['<', ['get', 'passes'], MIN_PASSES], 0.05, 0.22],
-      'line-blur': 5,
-    },
-  });
-  map.addLayer({
-    id: 'effect-core',
-    type: 'line',
-    source: 'effect',
-    layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-    paint: {
-      'line-color': effectColorExpression,
-      // Opaque so overlapping cells read their true color; dim low-confidence cells.
-      'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 14, 4, 17, 7],
-      'line-opacity': ['case', ['<', ['get', 'passes'], MIN_PASSES], 0.18, 0.95],
-    },
-  });
-}
-
-type View = 'routes' | 'heatmap' | 'effect';
-
-// The controls are live from first paint; until the layers exist they only move
-// the UI state, which is re-applied to the layers once the data lands.
-let layersReady = false;
-let currentView: View = 'effect';
-let dismissPopup = () => {};
-
-function setView(mode: View) {
-  currentView = mode;
-  if (layersReady) {
-    const vis = (on: boolean) => (on ? 'visible' : 'none');
-    map.setLayoutProperty('runs-glow', 'visibility', vis(mode === 'routes'));
-    map.setLayoutProperty('runs-core', 'visibility', vis(mode === 'routes'));
-    map.setLayoutProperty('glucose-heat', 'visibility', vis(mode === 'heatmap'));
-    map.setLayoutProperty('effect-glow', 'visibility', vis(mode === 'effect'));
-    map.setLayoutProperty('effect-core', 'visibility', vis(mode === 'effect'));
-  }
-  if (mode !== 'effect') dismissPopup();
-  // The metric sub-control and notable-spots panel only belong to the effect view.
-  (document.getElementById('effect-metric') as HTMLElement).hidden = mode !== 'effect';
-  (document.getElementById('spots-panel') as HTMLElement).hidden = mode !== 'effect';
-  renderLegend(mode);
-}
-
-function setEffectMetric(metric: 'trend' | 'level') {
-  effectMetric = metric;
-  if (layersReady) {
-    const color = metric === 'level' ? levelColorExpression : effectColorExpression;
-    map.setPaintProperty('effect-glow', 'line-color', color);
-    map.setPaintProperty('effect-core', 'line-color', color);
-  }
-  renderLegend('effect');
-}
-
-function wireToggle() {
-  const press = (list: NodeListOf<HTMLButtonElement>, active: HTMLButtonElement) =>
-    list.forEach((b) => {
-      b.classList.toggle('active', b === active);
-      b.setAttribute('aria-pressed', String(b === active));
-    });
-
-  const buttons = document.querySelectorAll<HTMLButtonElement>('.toggle');
-  buttons.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      press(buttons, btn);
-      setView(btn.dataset.mode as View);
-    });
-  });
-
-  const pills = document.querySelectorAll<HTMLButtonElement>('#effect-metric .pill');
-  pills.forEach((pill) => {
-    pill.addEventListener('click', () => {
-      press(pills, pill);
-      setEffectMetric(pill.dataset.metric as 'trend' | 'level');
-    });
-  });
-
-  // Notable spots collapses to its header — expanded on desktop, out of the way
-  // on phones where the panel would otherwise swallow the screen.
-  const panel = document.getElementById('spots-panel') as HTMLElement;
-  const toggle = document.getElementById('spots-toggle') as HTMLButtonElement;
-  const setOpen = (open: boolean) => {
-    panel.classList.toggle('collapsed', !open);
-    toggle.setAttribute('aria-expanded', String(open));
-  };
-  setOpen(window.innerWidth >= 700);
-  toggle.addEventListener('click', () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
-
-  // Same deal for the headline/stats panel — on phones it covers half the map.
-  const statsPanel = document.getElementById('stats-panel') as HTMLElement;
-  const statsToggle = document.getElementById('stats-panel-toggle') as HTMLButtonElement;
-  const setStatsOpen = (open: boolean) => {
-    statsPanel.classList.toggle('collapsed', !open);
-    statsToggle.setAttribute('aria-expanded', String(open));
-    statsToggle.textContent = open ? '−' : '+';
-    statsToggle.setAttribute('aria-label', open ? 'Collapse stats' : 'Expand stats');
-  };
-  setStatsOpen(window.innerWidth >= 700);
-  statsToggle.addEventListener('click', () => setStatsOpen(statsToggle.getAttribute('aria-expanded') !== 'true'));
-}
-
-wireToggle();
-setView(currentView);
-
-function wireEffectInspector() {
-  const popup = new maplibregl.Popup({
-    closeButton: false,
-    closeOnClick: false,
-    className: 'spot-popup',
-    offset: 14,
-    maxWidth: '260px',
-  });
-  dismissPopup = () => popup.remove();
-
-  const fmtTrend = (effect: number | null) => {
-    if (effect == null) return 'no trend data';
-    const v = Math.abs(effect).toFixed(1);
-    if (Math.abs(effect) < 0.15) return 'holds steady';
-    return effect > 0 ? `↑ rising ${v} mg/dL/min` : `↓ falling ${v} mg/dL/min`;
-  };
-
-  const show = (lngLat: maplibregl.LngLatLike, props: Record<string, unknown> | null) => {
-    const p = (props ?? {}) as {
-      effect: number | null; level: number | null; tir: number | null; passes: number; mileIn: number;
-    };
-    const low = p.passes < MIN_PASSES;
-    popup
-      .setLngLat(lngLat)
-      .setHTML(
-        `<div class="spot">
-          <div class="spot-glucose">${p.level ?? '—'}<span>mg/dL avg</span></div>
-          <div class="spot-row"><span>Trend here</span><b>${fmtTrend(p.effect)}</b></div>
-          <div class="spot-row"><span>Runs through here</span><b>${p.passes}${low ? ' · low data' : ''}</b></div>
-          <div class="spot-row"><span>Typically</span><b>mile ${p.mileIn} of the run</b></div>
-          <div class="spot-row"><span>Time in range</span><b>${p.tir ?? '—'}%</b></div>
-        </div>`,
-      )
-      .addTo(map);
-  };
-
-  // Don't fight the grab cursor while the visitor is panning.
-  let dragging = false;
-  map.on('dragstart', () => { dragging = true; map.getCanvas().style.cursor = ''; });
-  map.on('dragend', () => { dragging = false; });
-
-  if (window.matchMedia('(hover: hover)').matches) {
-    map.on('mousemove', 'effect-core', (e) => {
-      if (dragging || !e.features?.[0]) return;
-      map.getCanvas().style.cursor = 'crosshair';
-      show(e.lngLat, e.features[0].properties);
-    });
-    map.on('mouseleave', 'effect-core', () => {
-      map.getCanvas().style.cursor = '';
-      popup.remove();
-    });
-  }
-
-  // Touch (and click): tap a road to pin the readout, tap anywhere else to dismiss.
-  map.on('click', (e) => {
-    const f = map.queryRenderedFeatures(e.point, { layers: ['effect-core'] })[0];
-    if (f) show(e.lngLat, f.properties);
-    else popup.remove();
-  });
-}
-
-function renderStats(stats: Partial<Stats> | null) {
-  const el = document.getElementById('stats')!;
-  if (!stats || !stats.runCount) {
-    el.innerHTML =
-      '<p class="muted">No data yet. Run <code>npm run build:data</code> to pull your runs.</p>';
-    return;
-  }
-  const range = stats.dateRange?.start && stats.dateRange?.end
-    ? `${fmtDate(stats.dateRange.start)} – ${fmtDate(stats.dateRange.end)}`
-    : '—';
-  const num = (v: number | undefined) => (typeof v === 'number' ? v.toLocaleString() : '—');
-  el.innerHTML = `
-    ${stat(num(stats.runCount), 'Runs')}
-    ${stat(num(stats.totalMiles), 'Miles')}
-    ${stat(num(stats.avgGlucose), 'Avg mg/dL')}
-    ${stat(stats.timeInRange != null ? stats.timeInRange + '%' : '—', 'In range')}
-    ${stat(range, 'Date range', true)}
-  `;
-}
-
-const stat = (num: string, label: string, full = false) =>
-  `<div class="stat${full ? ' full' : ''}"><div class="num">${num}</div><div class="label">${label}</div></div>`;
-
-function fmtDate(iso: string): string {
-  const d = new Date(iso + 'T00:00:00');
-  return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-}
-
-function trendPhrase(effect: number): string {
-  if (!Number.isFinite(effect)) return 'no trend data';
-  if (Math.abs(effect) < 0.15) return 'holds steady';
-  const v = Math.abs(effect).toFixed(1);
-  return effect > 0 ? `rising ${v}/min` : `falling ${v}/min`;
-}
-
-const tirColor = (tir: number) => (tir >= 70 ? '#34d399' : tir >= 40 ? '#fbbf24' : '#ef4444');
-
-// Spot names come from OSM Nominatim — never trust them as markup.
-const escapeHtml = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-function renderSpots(spots: SpotsData | null) {
-  const el = document.getElementById('spots-body')!;
-  const best = spots?.best?.filter(Boolean) ?? [];
-  const watch = spots?.watch?.filter(Boolean) ?? [];
-  if (!best.length && !watch.length) {
-    el.innerHTML = '<p class="muted">Not enough repeated routes yet.</p>';
-    return;
-  }
-
-  const card = (s: Spot) => {
-    const c = tirColor(s.tir);
-    const name = escapeHtml(s.name || `Mile ${s.mileIn} area`);
-    return `<button class="spot-card" data-lng="${s.lng}" data-lat="${s.lat}" style="border-left-color:${c}">
-      <div class="spot-card-head">
-        <span class="spot-card-tir" style="color:${c}">${s.tir}%</span>
-        <span class="spot-card-name">${name}</span>
-      </div>
-      <div class="spot-card-meta">${s.passes} runs · usually mile ${s.mileIn} · ${trendPhrase(s.effect)}</div>
-    </button>`;
-  };
-
-  el.innerHTML = `
-    <div class="spots-group-title">Most in-range stretches</div>
-    ${best.map(card).join('')}
-    <div class="spots-group-title">Worth a glance</div>
-    ${watch.map(card).join('')}
-  `;
-
-  el.querySelectorAll<HTMLButtonElement>('.spot-card').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      userMoved = true;
-      map.flyTo({
-        center: [Number(btn.dataset.lng), Number(btn.dataset.lat)],
-        zoom: 15.5,
-        speed: 0.9,
-      });
-    });
-  });
-}
-
-function renderLegend(mode: View) {
-  const el = document.getElementById('legend') as HTMLElement;
-  const caption = `<p class="legend-caption">${VIEW_CAPTIONS[mode]}</p>`;
-  el.hidden = false;
-
-  if (mode === 'heatmap') {
-    el.innerHTML = `
-      <span class="legend-title">Where I run most (with CGM data)</span>
-      <div class="legend-gradient" style="background:${heatGradientCss}"></div>
-      <div class="legend-scale"><span>Rarely</span><span>Sometimes</span><span>Most-run roads</span></div>
-      ${caption}
-    `;
-    return;
-  }
-
-  if (mode === 'effect') {
-    if (effectMetric === 'level') {
-      el.innerHTML = `
-        <span class="legend-title">Average glucose by location</span>
-        <div class="legend-gradient" style="background:${levelGradientCss}"></div>
-        <div class="legend-scale"><span>Lower</span><span>In range</span><span>Higher</span></div>
-        <p class="legend-caption">My average blood sugar at each spot — green is in range. Tap or hover a road for details.</p>
-      `;
-    } else {
-      el.innerHTML = `
-        <span class="legend-title">Glucose trend by location</span>
-        <div class="legend-gradient" style="background:${effectGradientCss}"></div>
-        <div class="legend-scale"><span>Sugar falls</span><span>Steady</span><span>Sugar rises</span></div>
-        ${caption}
-      `;
-    }
-    return;
-  }
-
-  const dots = MAP_LEGEND_ITEMS.map(
-    (item) =>
-      `<span class="legend-item"><span class="legend-dot" style="background:${item.color};color:${item.color}"></span>${item.label}</span>`,
-  ).join('');
-  el.innerHTML = `
-    <span class="legend-title">Blood sugar while running</span>
-    <div class="legend-row">${dots}</div>
-    ${caption}
-  `;
+} catch (err) {
+  $('totals').textContent = 'No runs loaded'; $('headline').textContent = ''; banner((err as Error).message);
 }

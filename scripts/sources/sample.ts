@@ -3,7 +3,7 @@
  * clone it (`npm install && npm run build:data && npm run dev`) with no real
  * health data. Generates overlapping running loops near downtown Atlanta with
  * a glucose pattern that has both temporal and spatial structure, so every
- * view (routes, heatmap, glucose effect) has something to show.
+ * view has something to show.
  *
  * This is fake data. Swap in real adapters via mapsite.config.ts.
  */

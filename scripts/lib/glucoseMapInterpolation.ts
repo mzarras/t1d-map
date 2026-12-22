@@ -2,12 +2,9 @@
  * Glucose Map Interpolation Utilities
  *
  * Interpolates timestamp-only glucose readings onto GPS samples (linear between
- * readings, with sensible gap limits) and builds polyline segments colored by
- * glucose zone. This is the core join that turns "GPS track + CGM trace" into a
- * glucose-colored route.
+ * readings, with sensible gap limits). This is the core join that turns a GPS
+ * track plus a CGM trace into a glucose-colored route.
  */
-
-import { mapZoneColor } from './mapColors';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -38,12 +35,6 @@ export interface InterpolatedSample extends WorkoutSample {
   glucoseValue: number | null;
   glucoseZone: GlucoseZone;
   absoluteTimeMs: number;
-}
-
-export interface PolylineSegment {
-  coordinates: { latitude: number; longitude: number }[];
-  color: string;
-  zone: GlucoseZone;
 }
 
 // ---------------------------------------------------------------------------
@@ -180,54 +171,3 @@ export function interpolateGlucoseOntoSamples(
   });
 }
 
-/**
- * Build polyline segments from interpolated samples, grouped by glucose zone.
- * Each segment overlaps by one point with its neighbour for seamless joins.
- */
-export function buildPolylineSegments(
-  interpolatedSamples: InterpolatedSample[],
-): PolylineSegment[] {
-  const withCoords = interpolatedSamples.filter(
-    (s) => s.lat != null && s.lng != null && !isNaN(s.lat!) && !isNaN(s.lng!),
-  );
-
-  if (withCoords.length === 0) return [];
-
-  const segments: PolylineSegment[] = [];
-  let currentZone: GlucoseZone = withCoords[0].glucoseZone;
-  let currentCoords: { latitude: number; longitude: number }[] = [
-    { latitude: withCoords[0].lat!, longitude: withCoords[0].lng! },
-  ];
-
-  for (let i = 1; i < withCoords.length; i++) {
-    const sample = withCoords[i];
-    const coord = { latitude: sample.lat!, longitude: sample.lng! };
-
-    if (sample.glucoseZone === currentZone) {
-      currentCoords.push(coord);
-    } else {
-      // Close current segment (include this point for seamless join)
-      currentCoords.push(coord);
-      segments.push({
-        coordinates: currentCoords,
-        color: mapZoneColor(currentZone),
-        zone: currentZone,
-      });
-
-      // Start new segment from this point
-      currentZone = sample.glucoseZone;
-      currentCoords = [coord];
-    }
-  }
-
-  // Push final segment
-  if (currentCoords.length >= 1) {
-    segments.push({
-      coordinates: currentCoords,
-      color: mapZoneColor(currentZone),
-      zone: currentZone,
-    });
-  }
-
-  return segments;
-}

@@ -115,6 +115,39 @@ resource "aws_cloudfront_cache_policy" "static" {
 }
 
 # ---------------------------------------------------------------------------
+# Security headers. The content security policy lives in ../csp.txt so that
+# `npm run preview` serves the built site under the same rules: a new map or
+# font provider has to be added there, and shows up as a blocked request first.
+# ---------------------------------------------------------------------------
+
+resource "aws_cloudfront_response_headers_policy" "site" {
+  name    = "${local.name}-security"
+  comment = "Security headers for the site"
+
+  security_headers_config {
+    content_security_policy {
+      content_security_policy = trimspace(file("${path.module}/../csp.txt"))
+      override                = true
+    }
+    strict_transport_security {
+      access_control_max_age_sec = 31536000
+      override                   = true
+    }
+    content_type_options {
+      override = true
+    }
+    frame_options {
+      frame_option = "DENY"
+      override     = true
+    }
+    referrer_policy {
+      referrer_policy = "strict-origin-when-cross-origin"
+      override        = true
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------
 # Distribution
 #
 # No custom_error_response mapping 403/404 -> /index.html: this is a single-page
@@ -154,6 +187,8 @@ resource "aws_cloudfront_distribution" "site" {
     viewer_protocol_policy = "redirect-to-https"
     compress               = true # GeoJSON compresses ~10x; also cuts egress cost
     cache_policy_id        = aws_cloudfront_cache_policy.static.id
+
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
   }
 
   ordered_cache_behavior {
@@ -164,6 +199,8 @@ resource "aws_cloudfront_distribution" "site" {
     viewer_protocol_policy = "redirect-to-https"
     compress               = true
     cache_policy_id        = aws_cloudfront_cache_policy.data.id
+
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
   }
 
   restrictions {
