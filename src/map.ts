@@ -1,5 +1,6 @@
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import type * as GeoJSON from 'geojson';
 import { INK, ZONE, slopes, zone, type Run } from './data';
 
 export type ColorBy = 'glucose' | 'trend' | 'often';
@@ -10,14 +11,34 @@ export const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const CARTO = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
-export function createMap(container: string | HTMLElement, bare = false) {
-  const map = new maplibregl.Map({ container, style: CARTO, center: [-84.37, 33.78], zoom: 11, maxPitch: 80, attributionControl: { compact: true } });
+export interface MapView {
+  map: maplibregl.Map | null;
+  whenReady(f: () => void): void;
+  whenBroken(f: (why: string) => void): void;
+  setRuns(runs: Run[], by: ColorBy): void;
+  show(ids: number[], focus: number | null): void;
+  frame(runs: Run[], ms?: number): void;
+}
+
+export function createMap(container: string | HTMLElement, bare = false): MapView {
+  let broken: string | null = null; let onBroken: ((why: string) => void) | null = null;
+  const fail = (why: string) => { broken = why; onBroken?.(why); };
+  let map: maplibregl.Map;
+  try { map = new maplibregl.Map({ container, style: CARTO, center: [-84.37, 33.78], zoom: 11, maxPitch: 80, attributionControl: { compact: true } });
+  } catch {
+    // No WebGL. Everything but the map still works, so hand back one that never becomes ready.
+    broken = "This browser can't draw the map. The runs and charts still work.";
+    const nothing = () => {};
+    return { map: null, whenReady: nothing, whenBroken: (f: (why: string) => void) => f(broken!), setRuns: nothing, show: nothing, frame: nothing };
+  }
   if (!bare) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
   if (!bare && import.meta.env.DEV) (window as unknown as { __map: maplibregl.Map }).__map = map;
 
   let ready = false;
   let pending: (() => void)[] = [];
   const whenReady = (f: () => void) => { if (ready) f(); else pending.push(f); };
+
+  map.on('error', () => { if (!ready) fail("The map couldn't load. The runs and charts still work. Reload to try again."); });
 
   // 'style.load', not 'load': the latter also waits for every tile on screen.
   map.on('style.load', () => {
@@ -31,7 +52,7 @@ export function createMap(container: string | HTMLElement, bare = false) {
     map.addLayer({ id: 'runs', type: 'line', source: 'runs', layout: { ...round, 'line-sort-key': ['get', 's'] }, paint: { 'line-color': ['get', 'c'], 'line-opacity': 0.75, 'line-width': width(0) } });
     map.addLayer({ id: 'focus-case', type: 'line', source: 'runs', filter: none, layout: round, paint: { 'line-color': INK.ground, 'line-width': width(6) } });
     map.addLayer({ id: 'focus', type: 'line', source: 'runs', filter: none, layout: round, paint: { 'line-color': ['get', 'c'], 'line-width': width(1) } });
-    ready = true;
+    ready = true; broken = null;
     pending.forEach((f) => f());
     pending = [];
   });
@@ -39,6 +60,8 @@ export function createMap(container: string | HTMLElement, bare = false) {
   return {
     map,
     whenReady,
+    /** Tells why, now or later, if the map can't be used. */
+    whenBroken(f: (why: string) => void) { onBroken = f; if (broken) f(broken); },
     setRuns(runs: Run[], by: ColorBy) {
       whenReady(() => {
         (map.getSource('runs') as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features: runs.flatMap((r) => segments(r, by)) });
@@ -68,6 +91,8 @@ export function boundsOf(runs: Run[]): maplibregl.LngLatBounds {
   for (const { track } of runs) track.lng.forEach((x, i) => { if (x != null) b.extend([x, track.lat[i]!]); });
   return b;
 }
+
+export const mapped = (r: Run) => r.track.lng.some((x) => x != null);
 
 /** One line per stretch of the same colour; hidden points break the line. */
 function segments(r: Run, by: ColorBy): GeoJSON.Feature[] {

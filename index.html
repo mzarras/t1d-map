@@ -20,12 +20,6 @@
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
   </head>
   <body>
     <main class="app">
@@ -40,10 +34,11 @@
             <button id="ownOpen">Try your own run</button>
           </div>
         </header>
-        <div class="rows" id="rows" tabindex="0" role="listbox" aria-label="Runs by date. Up and down arrows step through them."><canvas id="tapestry"></canvas></div>
+        <div class="rows" id="rows" tabindex="0" role="listbox" aria-label="Runs by date. Up and down arrows step through them."><canvas id="tapestry"></canvas><span id="rowNow" class="hush" role="option" aria-selected="true"></span></div>
         <div class="key">
           <span><i class="low"></i>Under 70</span><span><i class="ok"></i>70 to 180</span><span><i class="high"></i>Over 180</span>
         </div>
+        <p class="fine">Personal data, not medical advice.</p>
       </section>
 
       <section class="mapwrap" aria-label="Map">
@@ -59,7 +54,6 @@
             </select>
             <span id="trendKey" hidden><i style="background:#3f8fd6"></i>Falling <i style="background:#8b9a9d"></i>Steady <i style="background:#e2703a"></i>Rising</span>
           </div>
-          <p class="banner" id="banner" role="status" hidden></p>
         </div>
       </section>
 
@@ -78,6 +72,8 @@
         <div class="plot" id="plot"><canvas id="chart"></canvas></div>
       </section>
     </main>
+
+    <p class="banner" id="banner" role="status" title="Dismiss" hidden></p>
 
     <section id="replay" class="replay" aria-label="Run replay" hidden>
       <div data-rp="Stage" class="rp-stage"></div>
@@ -164,7 +160,7 @@
 
     <dialog id="ownDialog" aria-labelledby="ownTitle">
       <h2 id="ownTitle">Try your own run</h2>
-      <p>Your files are read here in your browser and never uploaded. The map tiles for the area you ran still load from the map providers.</p>
+      <p>Your files are read here in your browser and never uploaded. This is for curiosity, not medical advice. The map tiles for the area you ran still load from the map providers.</p>
       <label class="file">Runs (.fit, .gpx or .tcx)<input id="ownRuns" type="file" multiple accept=".fit,.gpx,.tcx" /></label>
       <label class="file">Blood sugar (Dexcom, Libre or Glooko .csv)<input id="ownGlucose" type="file" accept=".csv" /></label>
       <p id="ownNote" role="status"></p>

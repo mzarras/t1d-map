@@ -100,8 +100,10 @@ other run, write notes on a race, or give a shorter race its own page, edit
 
 That file is committed, so anything in it is public.
 
-**Home is hidden.** The map trace within 300 m of anywhere you repeatedly start or finish
-is removed from the published file. Change it with `hideHomeM`.
+**Starts and ends are hidden.** The map trace within 300 m of where each run starts and
+ends is removed from the published file, and so is every run's trace near anywhere you
+repeatedly start or finish, such as home. Distances stay, so someone determined could still
+narrow down the neighborhood. Change the radius with `hideHomeM`.
 
 **What the build sends out.** Place names come from OpenStreetMap (coordinates) and
 temperatures from Open-Meteo (coordinates rounded to about 10 km, and dates). Set
@@ -121,6 +123,9 @@ Netlify and GitHub Pages do). Also change the `t1dmap.com` addresses in `index.h
 On the AWS setup in `infra/`, skip `build:pages`: the daily refresh writes the previews
 itself, so run it once after deploying, and exclude `run/*`, `race/*` and `year/*` from
 any `aws s3 sync --delete`.
+
+The security policy in `infra/csp.txt` lists every outside address the site may load from.
+`npm run preview` applies it too; add any new map provider there.
 
 Host `dist/` anywhere static (Vercel, Netlify, GitHub Pages). On Vercel, set the
 build command to `npm run build:data && npm run build`.

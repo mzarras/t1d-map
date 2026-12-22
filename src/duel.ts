@@ -1,10 +1,10 @@
 /** Two runs, one clock. Each gets its own map; whoever is further along is winning. */
 import { clockOf, day, hms, indexAt, titleOf, valueAt, type Dataset, type Run } from './data';
-import { calm, createMap } from './map';
+import { calm, createMap, mapped, type MapView } from './map';
 import { INTRO, OUTRO, Replay } from './replay';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-interface Side { run: Run; view: ReturnType<typeof createMap>; replay: Replay; root: HTMLElement; pick: HTMLSelectElement }
+interface Side { run: Run; view: MapView; replay: Replay; root: HTMLElement; pick: HTMLSelectElement }
 
 let sides: Side[] = []; let data: Dataset; let t = 0; let playing = false; let raf = 0; let last = 0; let speed = 1; let whole = calm; let D = 70; let loads = 0;
 let changed: (a: Run, b: Run) => void = () => {}; let closed: () => void = () => {};
@@ -13,7 +13,7 @@ const names = () => { const [a, b] = sides.map((s) => s.run.title ?? day(s.run))
 
 /** The most telling opponent: same route, then another race, then the nearest distance. */
 export function rivalFor(d: Dataset, r: Run): Run | null {
-  const rest = d.runs.filter((q) => q !== r && q.track.lng.some((v) => v != null));
+  const rest = d.runs.filter((q) => q !== r && mapped(q));
   const pool = [rest.filter((q) => r.route != null && q.route === r.route), rest.filter((q) => r.race && q.race), rest].find((p) => p.length) ?? [];
   // Among equals, the one whose blood sugar went most differently.
   const near = Math.min(...pool.map((q) => Math.abs(q.miles - r.miles)));
@@ -62,10 +62,11 @@ function makeSide(run: Run, n: number): Side {
   const mapEl = document.createElement('div'); mapEl.className = 'pane-map';
   const root = $('replay').cloneNode(true) as HTMLElement; root.removeAttribute('id'); root.hidden = true; root.setAttribute('aria-label', n ? 'Second run' : 'First run');
   const pick = document.createElement('select'); pick.setAttribute('aria-label', n ? 'Second run' : 'First run');
-  pick.append(...[...data.runs].reverse().map((r) => new Option(`${day(r, { month: 'short', day: 'numeric' })}, ${r.title ?? titleOf(data, r)}${r.title || r.route == null ? '' : `, ${r.miles.toFixed(1)} mi`}`, r.slug)));
+  pick.append(...data.runs.filter(mapped).reverse().map((r) => new Option(`${day(r, { month: 'short', day: 'numeric' })}, ${r.title ?? titleOf(data, r)}${r.title || r.route == null ? '' : `, ${r.miles.toFixed(1)} mi`}`, r.slug)));
   root.querySelector('header > div')!.prepend(pick);
   pane.append(mapEl, root); $('duelPanes').append(pane);
-  const view = createMap(mapEl, true); const replay = new Replay(view.map, root, true);
+  const view = createMap(mapEl, true); const replay = new Replay(view.map!, root, true); // only opened once the main map works
+  view.whenBroken((why) => { pause(); $('duelGap').textContent = why.replace(' The runs and charts still work.', ''); });
   const side = { run, view, replay, root, pick };
   pick.onchange = () => { side.run = data.runs.find((r) => r.slug === pick.value)!; load(); };
   return side;
@@ -81,7 +82,7 @@ function load() {
     s.view.whenReady(() => {
       if (mine !== loads) return;
       s.replay.close(); s.replay.start(s.run, [], '', () => {}); s.replay.whole = whole;
-      if (s.root.clientWidth < 760) s.view.map.setPadding({ top: s.root.clientHeight * 0.16, bottom: 0, left: 0, right: 0 }); // clear of the picker and credits
+      if (s.root.clientWidth < 760) s.view.map!.setPadding({ top: s.root.clientHeight * 0.16, bottom: 0, left: 0, right: 0 }); // clear of the picker and credits
       if (!--left) { draw(); play(); }
     });
   }
@@ -95,7 +96,7 @@ export function openDuel(d: Dataset, a: Run, b: Run, onChange: typeof changed, o
   if (import.meta.env.DEV) (window as unknown as { __duel: unknown }).__duel = { sides, to: (v: number) => { pause(); t = v; draw(); }, end, gapAt };
 }
 function close() {
-  pause(); loads++; for (const s of sides) { s.replay.close(); s.view.map.remove(); }
+  pause(); loads++; for (const s of sides) { s.replay.close(); s.view.map?.remove(); }
   sides = []; $('duelPanes').replaceChildren(); $('duel').hidden = true; document.body.classList.remove('covered'); closed();
 }
 

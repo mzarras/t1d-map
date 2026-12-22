@@ -59,7 +59,7 @@ export async function buildPages(o: PageOptions): Promise<string[]> {
 <meta property="og:image" content="${site}/${path}.jpg"><meta property="og:image:width" content="${SIZES.link[0]}"><meta property="og:image:height" content="${SIZES.link[1]}"><meta property="og:image:alt" content="${esc(about)}">
 <meta name="twitter:card" content="summary_large_image">
 <style>body{background:#10191e;color:#e9efec;font:18px sans-serif;padding:40px}a{color:inherit}</style>
-<script>location.replace('/?go=${path}')</script></head>
+<script src="/go.js"></script></head>
 <body><a href="/?go=${path}">${esc(title)}</a></body></html>
 `);
 

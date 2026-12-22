@@ -14,7 +14,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { buildTrack, fuelFor, packData, sunAt, type RunRecord, type SiteData } from './lib/track';
-import { cluster, groupRoutes, hideHome, placeName, weatherFor, type Cache, type Weather } from './lib/enrich';
+import { cluster, groupRoutes, hideEnds, placeName, weatherFor, type Cache, type Weather } from './lib/enrich';
 import { METERS_PER_MILE } from './lib/aggregate';
 import type { MapsiteConfig, Run, GlucoseReading, RunSource, GlucoseSource } from './sources/types';
 
@@ -132,6 +132,8 @@ export interface BuildOptions {
   config?: MapsiteConfig;
   /** Directory the baked files land in. Defaults to public/data/. */
   outDir?: string;
+  /** Place names and weather already looked up. Defaults to data-in/enrich-cache.json. */
+  cacheFile?: string;
 }
 
 export async function buildData(options: BuildOptions = {}) {
@@ -199,12 +201,12 @@ export async function buildData(options: BuildOptions = {}) {
 
   // 5. Context across runs. Order matters: routes are matched on the full
   //    traces, and only then is anything near home blanked out.
-  const cacheFile = resolve(ROOT, 'data-in/enrich-cache.json');
+  const cacheFile = options.cacheFile ?? resolve(ROOT, 'data-in/enrich-cache.json');
   const cache: Cache = existsSync(cacheFile) ? JSON.parse(await readFile(cacheFile, 'utf8')) : {};
   const starts = runs.map((r) => r.samples[0]);
   const place = cluster(starts, 40_000);
   const routes = groupRoutes(tracks);
-  const zones = hideHome(tracks, config.hideHomeM ?? 300);
+  const zones = hideEnds(tracks, config.hideHomeM ?? 300);
 
   const names = config.geocodeSpots !== false;
   const places: SiteData['places'] = [];
@@ -227,7 +229,7 @@ export async function buildData(options: BuildOptions = {}) {
     const via = names && at >= 0 ? await placeName({ lng: t.lng[at]!, lat: t.lat[at]! }, 17, cache) : null;
     routeInfo.push({ name: via ? `${miles} mi via ${via.replace(/ (Northeast|Northwest|Southeast|Southwest)$/, '')}` : `${miles} mi route`, miles });
   }
-  await writeFile(cacheFile, JSON.stringify(cache)).catch(() => {}); // read-only on Lambda; a cache is optional
+  await writeFile(cacheFile, JSON.stringify(cache)).catch(() => {}); // a cache is optional
 
   // 6. Assemble.
   const records: RunRecord[] = runs.map((r, i) => {
@@ -280,7 +282,7 @@ export async function buildData(options: BuildOptions = {}) {
   await writeFile(resolve(outDir, 'runs.json'), json);
   await writeFile(resolve(outDir, 'stats.json'), JSON.stringify(stats, null, 2));
   console.log(`  ✓ ${stats.runCount} runs, ${stats.totalMiles} mi · avg ${stats.avgGlucose} mg/dL · ${stats.timeInRange}% in range`);
-  console.log(`  ✓ ${places.length} places, ${routeInfo.length} repeated routes, ${zones} hidden start zone(s)`);
+  console.log(`  ✓ ${places.length} places, ${routeInfo.length} repeated routes, ${zones} shared start zone(s), every start and end hidden`);
   console.log(`  ✓ wrote ${outDir}/runs.json (${(json.length / 1e6).toFixed(2)} MB)`);
   return stats;
 }

@@ -50,7 +50,7 @@ data "aws_iam_policy_document" "refresh" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["", "fit/", "fit/*", "glucose/*"]
+      values   = ["", "fit/", "fit/*", "glucose/*", "fuel/*", "cache/*"]
     }
   }
 
@@ -65,6 +65,7 @@ data "aws_iam_policy_document" "refresh" {
       "${aws_s3_bucket.data.arn}/fit/*",
       "${aws_s3_bucket.data.arn}/glucose/*",
       "${aws_s3_bucket.data.arn}/fuel/*",
+      "${aws_s3_bucket.data.arn}/cache/*",
     ]
   }
 

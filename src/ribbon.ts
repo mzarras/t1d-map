@@ -12,14 +12,14 @@ const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) 
 
 const VS = `#version 300 es
 in vec2 a_xy; in vec2 a_off; in float a_side; in float a_i; in float a_h; in vec3 a_c; in float a_a; in float a_e;
-uniform mat4 u_m; uniform float u_z, u_k, u_lo, u_hi, u_w, u_ground; uniform int u_mode;
+uniform mat4 u_m; uniform float u_z, u_k, u_lo, u_hi, u_w; uniform int u_mode;
 out vec3 v_c; out float v_i, v_up, v_h, v_a;
 void main() {
   float up = a_side * .5 + .5;
   // 0: wall under the reading  1: cap at the reading  2: flat rail at u_lo  3: wall u_lo..u_hi
   float h = u_mode == 0 ? up * a_h : u_mode == 1 ? a_h : u_mode == 2 ? u_lo : mix(u_lo, u_hi, up);
   vec2 xy = a_xy + (u_mode == 1 || u_mode == 2 ? a_off * a_side * u_w * u_k : vec2(0.));
-  gl_Position = u_m * vec4(xy, (h * u_k + a_e - u_ground) * u_z, 1.);
+  gl_Position = u_m * vec4(xy, (h * u_k + a_e) * u_z, 1.);
   v_c = a_c; v_i = a_i; v_up = up; v_h = h; v_a = a_a;
 }`;
 const FS = `#version 300 es
@@ -87,7 +87,7 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
     gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
-    for (const n of ['u_m', 'u_z', 'u_k', 'u_lo', 'u_hi', 'u_w', 'u_ground', 'u_mode', 'u_now', 'u_alpha', 'u_r70', 'u_r180', 'u_tint', 'u_all']) this.u[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_m', 'u_z', 'u_k', 'u_lo', 'u_hi', 'u_w', 'u_mode', 'u_now', 'u_alpha', 'u_r70', 'u_r180', 'u_tint', 'u_all']) this.u[n] = gl.getUniformLocation(p, n);
 
     const { lng, lat, g, seen } = this.path;
     const n = lng.length;
@@ -122,18 +122,17 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
 
   /** Re-read the terrain under points [a, b). Sharper tiles arrive as the camera moves in. */
   settle(a = 0, b = this.ground.length) {
-    const up = this.map.transform.elevation;
     for (let i = Math.max(0, a); i < Math.min(b, this.ground.length); i++) {
       const q = this.map.queryTerrainElevation([this.path.lng[i], this.path.lat[i]]);
-      if (q != null && Math.abs(q + up) > 0.01) this.ground[i] = q + up; // exactly 0 = tile not loaded yet
+      if (q != null && Math.abs(q) > 0.01) this.ground[i] = q; // exactly 0 = tile not loaded yet
     }
     this.dirty = true;
   }
 
-  render(gl0: WebGLRenderingContext | WebGL2RenderingContext, matrix: ArrayLike<number>) {
+  render(gl0: WebGLRenderingContext | WebGL2RenderingContext, args: maplibregl.CustomRenderMethodInput) {
     const gl = gl0 as WebGL2RenderingContext;
     // Shift the origin in float64; float32 mercator jitters by metres up close.
-    const m = Float64Array.from(matrix);
+    const m = Float64Array.from(args.defaultProjectionData.mainMatrix);
     for (let r = 0; r < 4; r++) m[12 + r] += m[r] * this.origin.x + m[4 + r] * this.origin.y;
     this.matrix = m;
 
@@ -150,7 +149,6 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
     gl.uniformMatrix4fv(u.u_m, false, Float32Array.from(m));
     gl.uniform1f(u.u_z, this.perMetre);
     gl.uniform1f(u.u_k, this.scale);
-    gl.uniform1f(u.u_ground, this.map.getTerrain() ? this.map.transform.elevation : 0);
     gl.uniform1f(u.u_now, this.now);
     gl.uniform1f(u.u_r70, metres(70)); gl.uniform1f(u.u_r180, metres(180));
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -190,7 +188,7 @@ export class Ribbon implements maplibregl.CustomLayerInterface {
   projectAt(lng: number, lat: number, ground: number, height: number) {
     if (!this.matrix) return null;
     const p = maplibregl.MercatorCoordinate.fromLngLat([lng, lat]);
-    const v = [p.x - this.origin.x, p.y - this.origin.y, (ground + height * this.scale - (this.map.getTerrain() ? this.map.transform.elevation : 0)) * this.perMetre, 1];
+    const v = [p.x - this.origin.x, p.y - this.origin.y, (ground + height * this.scale) * this.perMetre, 1];
     const m = this.matrix;
     const c = [0, 1, 2, 3].map((r) => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r]);
     if (c[3] <= 0) return null;

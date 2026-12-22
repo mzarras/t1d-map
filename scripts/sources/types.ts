@@ -71,8 +71,8 @@ export interface MapsiteConfig {
   /** Temperature per run from Open-Meteo (sends city-level coordinates). Default true. */
   weather?: boolean;
   /**
-   * Hide the map trace within this many metres of anywhere you start runs from
-   * repeatedly, such as home. Default 300. 0 turns it off.
+   * Hide the map trace within this many metres of where each run starts and
+   * ends, and of anywhere you start from repeatedly, such as home. Default 300. 0 turns it off.
    */
   hideHomeM?: number;
 }

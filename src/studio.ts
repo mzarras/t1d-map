@@ -2,6 +2,7 @@
 import { RUN_STYLES, SIZES, YEAR_STYLES, factsFor, paint, ready, type Back, type Card, type Size, type Style } from './share';
 import { saveBlob, type Run } from './data';
 import { film, videoType } from './film';
+import { mapped } from './map';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('cardCanvas'); const dialog = $<HTMLDialogElement>('cardDialog');
@@ -23,7 +24,7 @@ function draw() {
 const later = () => { queued ||= requestAnimationFrame(() => { queued = 0; draw(); }); };
 
 function controls() {
-  const styles = kind === 'run' ? RUN_STYLES : YEAR_STYLES;
+  const styles = kind === 'year' ? YEAR_STYLES : RUN_STYLES.filter(([s]) => mapped(card.runs[0]) || (s !== 'wall' && s !== 'route')); // no route to draw
   $('cardStyles').replaceChildren(...styles.map(([style, label]) => {
     const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-pressed', String(style === card.style));
     const c = document.createElement('canvas'); c.width = 216; c.height = 270; paint(c, { ...card, style, size: 'post', yaw: null, title: card.title });
@@ -58,6 +59,7 @@ export async function openStudio(o: { runs: Run[]; single: boolean; title: strin
   Object.assign(card, { runs: o.runs, title: o.title, style: kept[kind].style, yaw: null, p: 1, spin: 0 });
   $<HTMLInputElement>('cardTitle').value = o.title;
   $('cardShare').hidden = !navigator.canShare?.({ files: [new File([], 'a.png', { type: 'image/png' })] });
+  if (o.single && !mapped(o.runs[0]) && (card.style === 'wall' || card.style === 'route')) card.style = 'ring';
   refresh(); dialog.showModal(); $('cardForm').scrollTop = 0;
 }
 

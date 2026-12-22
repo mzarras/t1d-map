@@ -18,7 +18,7 @@ h1, h2 { font: 600 30px/1 var(--cond); }
 #totals { margin-top: 6px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .links { display: flex; gap: 6px; margin-top: 12px; }
 .rows { flex: 1; min-height: 0; margin: 0 20px 0 12px; cursor: pointer; }
-.key { display: flex; gap: 16px; padding: 12px 20px 16px; font-size: 13px; color: var(--soft); }
+.key { display: flex; gap: 16px; padding: 12px 20px 8px; font-size: 13px; color: var(--soft); }
 .key i, #trendKey i { display: inline-block; width: 14px; height: 4px; margin-right: 6px; vertical-align: 3px; }
 .low { background: var(--low); } .ok { background: var(--ok); } .high { background: var(--high); }
 
@@ -42,7 +42,9 @@ button[aria-pressed='true'], .primary { background: var(--ink); border-color: va
 .colorby { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; background: var(--ground); border-radius: 4px; font-size: 14px; color: var(--soft); }
 #trendKey { padding-right: 8px; }
 #trendKey i { margin-left: 8px; }
-.banner { position: absolute; top: 12px; left: 12px; right: 60px; padding: 10px 14px; background: #4a1730; border-radius: 4px; }
+.banner { position: fixed; z-index: 9; bottom: 20px; left: 50%; translate: -50%; width: max-content; max-width: calc(100vw - 32px); padding: 12px 16px; background: #4a1730; border-radius: 4px; cursor: pointer; }
+.fine { padding: 0 20px 14px; font-size: 13px; color: var(--soft); }
+.rows { position: relative; }
 
 .trace { grid-area: trace; display: flex; flex-direction: column; min-width: 0; border-top: 1px solid var(--line); }
 .bar { display: flex; align-items: center; gap: 10px 24px; flex-wrap: wrap; padding: 14px 24px 6px 20px; }

@@ -1,10 +1,17 @@
 // One selection drives three linked views: the year of runs, the map, the trace.
+import '@fontsource/barlow/latin-400.css';
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow-condensed/latin-500.css';
+import '@fontsource/barlow-condensed/latin-600.css';
 import './style.css';
 import { INK, NO_FILTERS, RANGES, clock, dateSpan, day, loadSite, longTime, matches, median, mmss, titleOf as nameOf, ROOT, zone, type Dataset, type Filters, type Run } from './data';
-import { calm, createMap, type ColorBy } from './map';
+import { calm, createMap, mapped, type ColorBy } from './map';
+import { covered, guard, watchLayers } from './layers';
 import type { Replay } from './replay';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const rows = $('rows');
 const phone = matchMedia('(max-width: 760px)');
 
 let data: Dataset = { runs: [], places: [], routes: [] };
@@ -21,10 +28,19 @@ let replay: Replay | null = null;
 const view = createMap('map');
 const { map } = view;
 const focus = () => picked ?? hovered;
-const banner = (s: string) => { $('banner').textContent = s; $('banner').hidden = !s; };
+let bannerTimer = 0;
+const banner = (s: string, ms = 0) => {
+  clearTimeout(bannerTimer); $('banner').textContent = s; $('banner').hidden = !s;
+  if (ms) bannerTimer = window.setTimeout(() => banner(''), ms);
+};
+$('banner').onclick = () => banner('');
+let mapBroken = '';
+view.whenBroken((why) => { mapBroken = why; banner(why); });
+// A view's code is fetched when first opened, so it can fail on a bad connection or after an update.
+addEventListener('unhandledrejection', (e) => { if (/import|module script|preload/i.test(String(e.reason?.message))) banner("That part of the site didn't load. Check your connection and reload the page."); });
 const titleOf = (r: Run) => nameOf(data, r);
 /** The address names what's open, so any view can be shared. Visitors' own runs never get one. */
-const address = (path: string) => { if (data === site || !site) history.replaceState(null, '', ROOT + path); };
+const address = (path: string) => { if (data === site || !site) history.replaceState(history.state, '', ROOT + path); };
 const linkTo = (path: string) => (site && data !== site ? null : location.origin + ROOT + path);
 
 // ----------------------------------------------------------------- filters
@@ -173,6 +189,8 @@ function drawTrace() {
 function say() {
   const f = focus();
   $('runActions').hidden = !picked;
+  $('rowNow').textContent = f ? `${day(f, { weekday: 'long', month: 'long', day: 'numeric' })}, ${f.miles.toFixed(1)} miles, run ${shown.indexOf(f) + 1} of ${shown.length}` : '';
+  if (f) rows.setAttribute('aria-activedescendant', 'rowNow'); else rows.removeAttribute('aria-activedescendant');
   if (f) {
     const sugar = f.g0 == null ? 'no glucose readings' : `${f.g0} to ${f.g1} mg/dL`;
     $('headline').textContent = f.title ? `${f.title}: ${sugar}` : `${day(f, { weekday: 'long', month: 'long', day: 'numeric' })}: ${f.miles.toFixed(1)} miles, ${sugar}`;
@@ -210,10 +228,12 @@ function hover(r: Run | null) { if (!picked && hovered !== r && !replay?.open) {
 
 function pick(r: Run | null, move = true) {
   reveal = Infinity; picked = r; hovered = null; scrub = null;
+  if (r) guard();
   address(r ? `run/${r.slug}` : '');
   if (r) {
+    $('replayBtn').hidden = !mapped(r);
     const same = r.route == null ? 0 : data.runs.filter((q) => q.route === r.route).length;
-    $('racePage').hidden = !r.race; $('duelOpen').hidden = data.runs.length < 2;
+    $('racePage').hidden = !r.race; $('duelOpen').hidden = !mapped(r) || data.runs.filter(mapped).length < 2;
     $('compare').hidden = same < 2; $('compare').textContent = `Compare ${same} runs of this route`;
   }
   if (move) { if (r) view.whenReady(() => view.frame([r])); else frameShown(); }
@@ -221,11 +241,17 @@ function pick(r: Run | null, move = true) {
 }
 
 async function openReplay() {
-  if (!picked) return;
+  if (mapBroken) { banner(mapBroken, 8000); return; }
+  if (!picked || !map) return;
   const run = picked;
   replay ??= new (await import('./replay')).Replay(map, $('replay'));
   const others = run.route == null ? [] : data.runs.filter((r) => r !== run && r.route === run.route);
-  view.whenReady(() => { scrollTo(0, 0); replay!.start(run, others, titleOf(run), () => { draw(); $('replayBtn').focus(); }); });
+  let waiting = true; const slow = setTimeout(() => { if (waiting) banner('Loading the map…'); }, 600);
+  view.whenReady(() => {
+    waiting = false; clearTimeout(slow); if ($('banner').textContent === 'Loading the map…') banner('');
+    if (picked !== run) return;
+    scrollTo(0, 0); replay!.start(run, others, titleOf(run), () => { draw(); $('replayBtn').focus(); });
+  });
   if (import.meta.env.DEV) (window as unknown as { __replay: Replay }).__replay = replay;
 }
 
@@ -237,7 +263,6 @@ function setData(d: Dataset) {
 
 // ----------------------------------------------------------------- wiring
 
-const rows = $('rows');
 const rowAt = (e: MouseEvent): Run | null => {
   const b = rows.getBoundingClientRect(); return shown[Math.floor((e.clientY - b.top) / rowHeight(b.height))] ?? null;
 };
@@ -252,7 +277,7 @@ rows.onkeydown = (e) => {
   const n = picked ? shown.indexOf(picked) + d : d > 0 ? 0 : shown.length - 1;
   pick(shown[Math.max(0, Math.min(shown.length - 1, n))]);
 };
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && picked && !replay?.open && !document.body.classList.contains('covered') && !document.querySelector('dialog[open]')) pick(null); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && picked && !replay?.open && !covered() && !document.querySelector('dialog[open]')) pick(null); });
 
 $('plot').onpointermove = (e) => {
   if (!picked) return;
@@ -262,7 +287,7 @@ $('plot').onpointermove = (e) => {
 };
 $('plot').onpointerleave = () => { scrub = null; if (picked) { drawTrace(); say(); } };
 
-view.whenReady(() => {
+if (map) view.whenReady(() => {
   const run = (e: { features?: { properties: Record<string, unknown> }[] }) => data.runs[Number(e.features?.[0].properties.i)] ?? null;
   map.on('mousemove', 'runs', (e) => { if (!picked && !replay?.open) { map.getCanvas().style.cursor = 'pointer'; hover(run(e)); } });
   map.on('mousemove', (e) => { // once focused, 'runs' is filtered out, so test the lines still drawn
@@ -279,7 +304,7 @@ view.whenReady(() => {
     if (hit) pick(hit);
   });
 });
-map.on('error', (e) => console.warn(e.error?.message ?? e));
+map?.on('error', (e) => console.warn(e.error?.message ?? e));
 
 $('clear').onclick = () => pick(null);
 $('replayBtn').onclick = () => void openReplay();
@@ -297,8 +322,9 @@ const raceActions = {
 };
 const openRace = (r: Run) => import('./race').then((m) => m.openRace(data, r, raceActions));
 async function openDuel(a: Run, b: Run) {
+  if (mapBroken) { banner(mapBroken, 8000); return; }
   const { openDuel: open } = await import('./duel'); const before = location.href;
-  open(data, a, b, (p, q) => { if (data === site || !site) history.replaceState(null, '', `${ROOT}?vs=${p.slug},${q.slug}`); }, () => { history.replaceState(null, '', before); if (!$('racePageView').hidden) document.body.classList.add('covered'); });
+  open(data, a, b, (p, q) => { if (data === site || !site) history.replaceState(history.state, '', `${ROOT}?vs=${p.slug},${q.slug}`); }, () => { history.replaceState(history.state, '', before); if (!$('racePageView').hidden) document.body.classList.add('covered'); });
 }
 const openRecap = (y: string) => import('./recap').then((m) => m.openRecap(data, y, {
   open: (r) => pick(r), link: (q) => linkTo(`year/${q}`), go: (q) => address(q ? `year/${q}` : picked ? `run/${picked.slug}` : ''),
@@ -344,11 +370,13 @@ try {
   const query = new URLSearchParams(location.search);
   const [, kind, key] = (query.get('go') ?? location.pathname).match(/(run|race|year)\/([^/]+)$/) ?? [];
   const versus = query.get('vs')?.split(',') ?? []; const old = location.hash.match(/^#run=[\d-]+\.(\d+)$/)?.[1];
+  watchLayers({ open: () => !!picked, close: () => pick(null), address: () => address(picked ? `run/${picked.slug}` : '') });
   site = await loadSite();
   setData(site); address('');
   const bySlug = (s: string) => data.runs.find((r) => r.slug === s);
   const linked = kind === 'run' ? bySlug(key) : kind === 'race' ? data.runs.find((r) => r.race === key) : old ? data.runs[Number(old)] : undefined;
   const [left, right] = versus.map(bySlug);
+  if ((kind || old || versus.length) && !linked && !(left && right) && !(kind === 'year' && data.runs.some((r) => r.date.startsWith(key)))) banner("That link doesn't match a run here, so this is everything.", 10_000);
   if (kind === 'race' && linked) void openRace(linked);
   if (kind === 'year' && data.runs.some((r) => r.date.startsWith(key))) void openRecap(key);
   if (left && right) void openDuel(left, right);
@@ -368,5 +396,5 @@ try {
     }
   }
 } catch (err) {
-  $('totals').textContent = 'No runs loaded'; banner((err as Error).message);
+  $('totals').textContent = 'No runs loaded'; $('headline').textContent = ''; banner((err as Error).message);
 }

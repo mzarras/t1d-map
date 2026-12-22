@@ -135,7 +135,7 @@ export const ROOT = typeof location === 'undefined' ? '/' : location.pathname.re
 
 export async function loadSite(): Promise<Dataset> {
   const res = await fetch(`${ROOT}data/runs.json`);
-  if (!res.ok || !/json/.test(res.headers.get('content-type') ?? '')) throw new Error('No run data yet. Run npm run build:data first.');
+  if (!res.ok || !/json/.test(res.headers.get('content-type') ?? '')) throw new Error((import.meta as { env?: { DEV?: boolean } }).env?.DEV ? 'No run data yet. Run npm run build:data first.' : "The runs couldn't load. Reload to try again.");
   return toDataset(unpackData((await res.json()) as WireData));
 }
 

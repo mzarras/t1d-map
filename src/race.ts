@@ -1,6 +1,7 @@
 /** A page for one race: how it went, mile by mile, with what was eaten and dosed. */
 import { INK, clock, clockOf, day, hms, indexAt, mean, mmss, splitsOf, titleOf, valueAt, zone, type Dataset, type Run } from './data';
 import { scene, ready } from './share';
+import { mapped } from './map';
 
 const view = document.getElementById('racePageView')!;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -28,7 +29,7 @@ export async function openRace(d: Dataset, r: Run, act: Actions) {
       <header>
         <h1>${esc(titleOf(d, r))}</h1>
         <p>${[day(r, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }), clock(r.hour), r.tempF == null ? '' : `${r.tempF}°F`].filter(Boolean).join(', ')}</p>
-        <div class="actions"><button data-do="replay" class="primary">Replay in 3D</button>${others.map((q) => `<button data-duel="${esc(q.slug)}">Race against ${esc(titleOf(d, q))}</button>`).join('')}<button data-do="card">Share card</button>${act.link(r) ? '<button data-do="link">Copy link</button>' : ''}<span role="status" data-note></span></div>
+        <div class="actions">${mapped(r) ? '<button data-do="replay" class="primary">Replay in 3D</button>' : ''}${others.filter((q) => mapped(q) && mapped(r)).map((q) => `<button data-duel="${esc(q.slug)}">Race against ${esc(titleOf(d, q))}</button>`).join('')}<button data-do="card">Share card</button>${act.link(r) ? '<button data-do="link">Copy link</button>' : ''}<span role="status" data-note></span></div>
       </header>
       <canvas class="hero" tabindex="0" role="img" aria-label="The route as a wall, as tall as blood sugar. Left and right arrows turn it."></canvas>
       <dl class="big">${[fact(hms(r.minutes), 'time on the watch'), fact(mmss(r.pace), 'per mile'), fact(r.inRange == null ? '–' : `${r.inRange}%`, 'in range'), fact(r.g0 == null ? '–' : `${r.g0} to ${r.g1}`, 'mg/dL, start to finish'), hr == null ? '' : fact(String(Math.round(hr)), 'average bpm'), carbs ? fact(`${carbs} g`, 'carbs during') : '', r.climbFt == null ? '' : fact(`${r.climbFt.toLocaleString('en-US')} ft`, 'climbed')].join('')}</dl>
@@ -46,9 +47,11 @@ export async function openRace(d: Dataset, r: Run, act: Actions) {
         <div class="scroll"><table><thead><tr><th>Mile</th><th>Pace</th><th>Blood sugar</th><th>Low to high</th>${hr == null ? '' : '<th>Heart rate</th>'}<th>Climb</th>${on.length ? '<th>Fuel</th>' : ''}</tr></thead><tbody>
         ${splits.map((s) => `<tr><td>${s.miles > 0.95 ? s.mile : (s.mile - 1 + s.miles).toFixed(1)}</td><td>${mmss(s.pace)}</td><td>${s.g == null ? '–' : `<i style="background:${zone(s.g)}"></i>${Math.round(s.g)}`}</td><td>${s.lo == null ? '–' : `${s.lo} to ${s.hi}`}</td>${hr == null ? '' : `<td>${s.hr == null ? '–' : Math.round(s.hr)}</td>`}<td>${Math.round(s.climb)} ft</td>${on.length ? `<td>${dose([0, s.carbs, +s.units.toFixed(1)])}</td>` : ''}</tr>`).join('')}
         </tbody></table></div>
+        <p>Personal data, not medical advice.</p>
       </section>
     </div>`;
-  view.hidden = false; view.scrollTop = 0; document.body.classList.add('covered');
+  const again = !view.hidden; view.hidden = false; view.scrollTop = 0;
+  if (again) view.querySelector<HTMLElement>('[data-race][aria-pressed="true"]')?.focus({ preventScroll: true }); document.body.classList.add('covered');
   act.go(r);
 
   const note = (s: string) => { view.querySelector('[data-note]')!.textContent = s; };
@@ -65,7 +68,7 @@ export async function openRace(d: Dataset, r: Run, act: Actions) {
 
   // The wall turns by hand.
   const hero = view.querySelector<HTMLCanvasElement>('.hero')!; let yaw: number | null = null; let shown = 0; let grab: { x: number; yaw: number } | null = null;
-  const wall = () => { shown = scene(hero, 'wall', [r], { yaw }); };
+  const wall = () => { shown = scene(hero, mapped(r) ? 'wall' : 'ring', [r], { yaw }); };
   hero.onpointerdown = (e) => { hero.setPointerCapture(e.pointerId); grab = { x: e.clientX, yaw: shown }; };
   hero.onpointermove = (e) => { if (grab) { yaw = grab.yaw + ((e.clientX - grab.x) / hero.clientWidth) * Math.PI * 1.5; requestAnimationFrame(wall); } };
   hero.onpointerup = hero.onpointercancel = () => { grab = null; };

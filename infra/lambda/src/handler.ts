@@ -10,6 +10,7 @@
  *   fit/<labelId>.fit          one raw COROS FIT file per run, never re-fetched
  *   glucose/glucose-history.csv  append-only CGM history
  *   fuel/treatments.json       append-only carbs and insulin
+ *   cache/lookups.json         place names and weather; safe to delete
  *
  * Nightscout keeps about a month of entries and COROS throttles hard, so a
  * pipeline that re-derived the map from the APIs each day would quietly lose
@@ -72,6 +73,7 @@ const OVERLAP_MS = 60 * 60 * 1000;
 const FIT_PREFIX = 'fit/';
 const GLUCOSE_KEY = 'glucose/glucose-history.csv';
 const FUEL_KEY = 'fuel/treatments.json';
+const LOOKUPS_KEY = 'cache/lookups.json';
 const SITE_DATA_PREFIX = 'data/';
 const DATA_CACHE_CONTROL = 'public, max-age=300';
 
@@ -79,6 +81,7 @@ const TMP = '/tmp/t1dmap';
 const RUNS_DIR = join(TMP, 'runs');
 const CSV_PATH = join(TMP, 'glucose-history.csv');
 const FUEL_PATH = join(TMP, 'treatments.json');
+const LOOKUPS_PATH = join(TMP, 'lookups.json');
 const OUT_DIR = join(TMP, 'out');
 const PAGES_DIR = join(TMP, 'pages');
 const FONT_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fonts'); // put there by build.mjs
@@ -131,6 +134,15 @@ async function getObject(bucket: string, key: string): Promise<Buffer | null> {
     if (name === 'NoSuchKey' || name === 'NotFound') return null;
     throw err;
   }
+}
+
+/**
+ * Like getObject, but sure about "doesn't exist". Without list permission S3
+ * answers a missing key with AccessDenied, and an archive must never be mistaken
+ * for missing, or the next write would replace it.
+ */
+async function getIfPresent(bucket: string, key: string): Promise<Buffer | null> {
+  return (await listKeys(bucket, key)).includes(key) ? getObject(bucket, key) : null;
 }
 
 /** Run `task` over `items` with bounded concurrency. */
@@ -234,7 +246,7 @@ async function syncGlucose(): Promise<{ added: number; total: number; csv: strin
  * archive that exists but can't be parsed throws, so it is never overwritten.
  */
 async function syncFuel(): Promise<string> {
-  const existing = parseFuel((await getObject(DATA_BUCKET(), FUEL_KEY))?.toString('utf8') ?? '');
+  const existing = parseFuel((await getIfPresent(DATA_BUCKET(), FUEL_KEY))?.toString('utf8') ?? '');
   const now = Date.now();
   const newest = newestFuel(existing);
   // Entries are often logged late, so always look back at least 48 hours.
@@ -270,12 +282,29 @@ async function stageInputs(fitKeys: string[], csv: string, fuel: string): Promis
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(CSV_PATH, csv);
   await writeFile(FUEL_PATH, fuel);
+  try {
+    const lookups = await getIfPresent(DATA_BUCKET(), LOOKUPS_KEY);
+    if (lookups) { JSON.parse(lookups.toString('utf8')); await writeFile(LOOKUPS_PATH, lookups); }
+  } catch (err) {
+    console.warn(`  ! saved lookups: ${(err as Error).message} — looking everything up again`);
+  }
 
   await pooled(fitKeys, 8, async (key) => {
     const body = await getObject(DATA_BUCKET(), key);
     if (body) await writeFile(join(RUNS_DIR, basename(key)), body);
   });
   console.log(`  staged ${fitKeys.length} FIT file(s) + ${csv.length} bytes of glucose CSV`);
+}
+
+/** Keep place names between runs, so a slow day at OpenStreetMap can't rename a race and break its link. */
+async function saveLookups(): Promise<void> {
+  try {
+    await s3.send(
+      new PutObjectCommand({ Bucket: DATA_BUCKET(), Key: LOOKUPS_KEY, Body: await readFile(LOOKUPS_PATH), ContentType: 'application/json' }),
+    );
+  } catch (err) {
+    console.warn(`  ! saving lookups: ${(err as Error).message}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +397,9 @@ export async function handler() {
       geocodeSpots: true,
     },
     outDir: OUT_DIR,
+    cacheFile: LOOKUPS_PATH,
   });
+  await saveLookups();
 
   const files = await publish();
   const pages = await publishPages();
